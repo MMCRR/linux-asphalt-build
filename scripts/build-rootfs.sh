@@ -204,7 +204,7 @@ fi
 
 ALL_PKGS=("${CORE_PKGS[@]}" "${GNOME_PKGS[@]}" "${HYPR_PKGS[@]}" "${EXTRA_PKGS[@]}")
 
-if command -v pacstrap >/dev/null 2>&1; then
+if [[ -z "$TARBALL_PATH" ]] && command -v pacstrap >/dev/null 2>&1; then
     echo "Using pacstrap with package cache..."
     pacstrap -K -c "$TARGET_ROOT" "${ALL_PKGS[@]}"
 else
