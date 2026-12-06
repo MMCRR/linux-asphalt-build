@@ -204,6 +204,13 @@ fi
 
 ALL_PKGS=("${CORE_PKGS[@]}" "${GNOME_PKGS[@]}" "${HYPR_PKGS[@]}" "${EXTRA_PKGS[@]}")
 
+LOCAL_PKGS=()
+shopt -s nullglob
+for pkg in "${REPO_DIR}/pkgbuilds/out/"*.pkg.tar.*; do
+    [[ $pkg == *.sig ]] || LOCAL_PKGS+=("$pkg")
+done
+shopt -u nullglob
+
 if [[ -z "$TARBALL_PATH" ]] && command -v pacstrap >/dev/null 2>&1; then
     echo "Using pacstrap with package cache..."
     pacstrap -K -c "$TARGET_ROOT" "${ALL_PKGS[@]}"
@@ -229,15 +236,17 @@ else
     cp /etc/resolv.conf "${TARGET_ROOT}/etc/resolv.conf"
     "${CHROOT[@]}" "$TARGET_ROOT" pacman-key --init
     "${CHROOT[@]}" "$TARGET_ROOT" pacman-key --populate archlinuxarm
+    # 基础镜像的通用内核与本地 linux-asphalt 包的 linux 依赖声明冲突。
+    for pkg in "${LOCAL_PKGS[@]}"; do
+        if [[ ${pkg##*/} == linux-asphalt-* ]] &&
+            "${CHROOT[@]}" "$TARGET_ROOT" pacman -Qq linux-aarch64 >/dev/null 2>&1; then
+            "${CHROOT[@]}" "$TARGET_ROOT" pacman -R --noconfirm linux-aarch64
+            break
+        fi
+    done
     "${CHROOT[@]}" "$TARGET_ROOT" pacman -Syu --noconfirm --needed "${ALL_PKGS[@]}"
 fi
 
-LOCAL_PKGS=()
-shopt -s nullglob
-for pkg in "${REPO_DIR}/pkgbuilds/out/"*.pkg.tar.*; do
-    [[ $pkg == *.sig ]] || LOCAL_PKGS+=("$pkg")
-done
-shopt -u nullglob
 if [[ ${#LOCAL_PKGS[@]} -gt 0 ]]; then
     echo "Installing ${#LOCAL_PKGS[@]} local package(s) from pkgbuilds/out/..."
     mkdir -p "${TARGET_ROOT}/var/cache/asphalt-pkgs"

@@ -2,6 +2,11 @@ name: 构建 Asphalt 镜像
 
 on:
   workflow_dispatch:
+    inputs:
+      kernel_run:
+        description: 复用同仓库之前成功的内核作业，填入对应运行 ID
+        type: string
+        required: false
 
 permissions:
   contents: read
@@ -17,6 +22,7 @@ env:
 jobs:
   kernel:
     name: 构建 ARM64 内核和启动镜像
+    if: ${{ inputs.kernel_run == '' }}
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 100
     steps:
@@ -78,6 +84,10 @@ jobs:
     name: 构建 Arch Linux ARM 软件包和根文件系统
     runs-on: ubuntu-24.04-arm
     needs: kernel
+    if: ${{ !cancelled() && (needs.kernel.result == 'success' || (needs.kernel.result == 'skipped' && inputs.kernel_run != '')) }}
+    permissions:
+      actions: read
+      contents: read
     timeout-minutes: 100
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
@@ -95,6 +105,22 @@ jobs:
         with:
           name: kernel
           path: kernel-out
+          github-token: ${{ inputs.kernel_run != '' && github.token || '' }}
+          run-id: ${{ inputs.kernel_run || github.run_id }}
+      - name: 核对内核和固件版本
+        env:
+          GH_TOKEN: ${{ github.token }}
+          KERNEL_RUN: ${{ inputs.kernel_run }}
+        run: |
+          test "$(cat kernel-out/source.commit)" = "$KERNEL_REF"
+          (cd kernel-out/flash && sha256sum -c SHA256SUMS)
+          if [[ -n "$KERNEL_RUN" ]]; then
+            [[ "$KERNEL_RUN" =~ ^[0-9]+$ ]]
+            prior_sha=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$KERNEL_RUN" --jq .head_sha)
+            gh api -H 'Accept: application/vnd.github.raw+json' \
+              "repos/$GITHUB_REPOSITORY/contents/.github/workflows/build.yml?ref=$prior_sha" |
+              grep -Fx "  FIRMWARE_REF: $FIRMWARE_REF"
+          fi
       - name: 安装宿主机工具
         run: |
           sudo apt-get update
@@ -115,13 +141,17 @@ jobs:
     name: 发布构建产物
     runs-on: ubuntu-24.04
     needs: [kernel, userland]
+    if: ${{ !cancelled() && needs.userland.result == 'success' }}
     permissions:
+      actions: read
       contents: write
     steps:
       - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131
         with:
           name: kernel
           path: kernel-out
+          github-token: ${{ inputs.kernel_run != '' && github.token || '' }}
+          run-id: ${{ inputs.kernel_run || github.run_id }}
       - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131
         with:
           name: userland
