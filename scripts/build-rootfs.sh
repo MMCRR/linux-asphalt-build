@@ -236,14 +236,23 @@ else
     cp /etc/resolv.conf "${TARGET_ROOT}/etc/resolv.conf"
     "${CHROOT[@]}" "$TARGET_ROOT" pacman-key --init
     "${CHROOT[@]}" "$TARGET_ROOT" pacman-key --populate archlinuxarm
-    # 基础镜像的通用内核与本地 linux-asphalt 包的 linux 依赖声明冲突。
+    # 移除基础镜像中与设备包冲突的内核和 Atheros 固件。固件元包依赖 Atheros 包。
+    STOCK_PKGS=()
     for pkg in "${LOCAL_PKGS[@]}"; do
-        if [[ ${pkg##*/} == linux-asphalt-* ]] &&
-            "${CHROOT[@]}" "$TARGET_ROOT" pacman -Qq linux-aarch64 >/dev/null 2>&1; then
-            "${CHROOT[@]}" "$TARGET_ROOT" pacman -R --noconfirm linux-aarch64
-            break
+        case ${pkg##*/} in
+            linux-asphalt-*) STOCK_PKGS+=(linux-aarch64) ;;
+            asphalt-firmware-*) STOCK_PKGS+=(linux-firmware linux-firmware-atheros) ;;
+        esac
+    done
+    INSTALLED_STOCK_PKGS=()
+    for pkg in "${STOCK_PKGS[@]}"; do
+        if "${CHROOT[@]}" "$TARGET_ROOT" pacman -Qq "$pkg" >/dev/null 2>&1; then
+            INSTALLED_STOCK_PKGS+=("$pkg")
         fi
     done
+    if [[ ${#INSTALLED_STOCK_PKGS[@]} -gt 0 ]]; then
+        "${CHROOT[@]}" "$TARGET_ROOT" pacman -R --noconfirm "${INSTALLED_STOCK_PKGS[@]}"
+    fi
     "${CHROOT[@]}" "$TARGET_ROOT" pacman -Syu --noconfirm --needed "${ALL_PKGS[@]}"
 fi
 
