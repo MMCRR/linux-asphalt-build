@@ -1,0 +1,311 @@
+From 3899d0059ab216c71996d50b1480e6c9679d9662 Mon Sep 17 00:00:00 2001
+From: asphalt <asphalt@localhost>
+Date: Fri, 11 Dec 2026 01:37:28 +0800
+Subject: [PATCH] softisp: Focus on the AfWindows region
+
+Offer AfMetering and AfWindows with the contrast AF controls. With
+AfMetering Windows the IPA turns the first window, in active area
+coordinates, into a fraction of the frame (at least 15% each way, as a
+small patch gives a noisy score) and the statistics measure focus there
+instead of in the central two thirds. In continuous mode a new region
+restarts the scan; a client resending the same region does not.
+
+A scan without a clear peak (a tap on a blank wall) now returns the lens to
+where it was before the scan, instead of driving it to a noise maximum.
+---
+ .../internal/software_isp/debayer_params.h    |  2 +
+ .../internal/software_isp/swstats_cpu.h       |  6 ++-
+ src/ipa/simple/soft_simple.cpp                | 38 +++++++++++++++++
+ src/libcamera/pipeline/simple/simple.cpp      | 41 ++++++++++++++++++-
+ src/libcamera/software_isp/debayer_egl.cpp    |  2 +-
+ src/libcamera/software_isp/swstats_cpu.cpp    | 25 +++++++----
+ 6 files changed, 101 insertions(+), 13 deletions(-)
+
+diff --git a/include/libcamera/internal/software_isp/debayer_params.h b/include/libcamera/internal/software_isp/debayer_params.h
+index fb4afe08..d1f73774 100644
+--- a/include/libcamera/internal/software_isp/debayer_params.h
++++ b/include/libcamera/internal/software_isp/debayer_params.h
+@@ -24,6 +24,8 @@ struct DebayerParams {
+ 						 0.0, 0.0, 1.0 } };
+ 	RGB<float> blackLevel = RGB<float>({ 0.0, 0.0, 0.0 });
+ 	bool measureFocus = false;
++	/* Contrast AF region as x, y, width, height fractions of the frame. */
++	std::array<float, 4> focusWindow = { 1.0f / 6, 1.0f / 6, 2.0f / 3, 2.0f / 3 };
+ 	bool tiledAwb = false;
+ 	float gamma = 1.0;
+ 	float contrastExp = 1.0;
+diff --git a/include/libcamera/internal/software_isp/swstats_cpu.h b/include/libcamera/internal/software_isp/swstats_cpu.h
+index fc966325..7a60af1f 100644
+--- a/include/libcamera/internal/software_isp/swstats_cpu.h
++++ b/include/libcamera/internal/software_isp/swstats_cpu.h
+@@ -60,7 +60,8 @@ public:
+ 	void startFrame(uint32_t frame);
+ 	void finishFrame(uint32_t frame, uint32_t bufferId);
+ 	void processFrame(uint32_t frame, uint32_t bufferId, MappedFrameBuffer &input,
+-			  Size inputSize, bool tiledAwb, bool measureFocus);
++			  Size inputSize, bool tiledAwb, bool measureFocus,
++			  const std::array<float, 4> &focusWindow);
+ 
+ 	void processLine0(uint32_t frame, unsigned int y, const uint8_t *src[], unsigned int statsBufferIndex = 0)
+ 	{
+@@ -108,7 +109,8 @@ private:
+ 
+ 	void processBayerFrame2(MappedFrameBuffer &in);
+ 	void processAwbTiles(const MappedFrameBuffer &in, Size size);
+-	int32_t measureFocus(const MappedFrameBuffer &in, Size size) const;
++	int32_t measureFocus(const MappedFrameBuffer &in, Size size,
++			     const std::array<float, 4> &window) const;
+ 
+ 	processFrameFn processFrame_;
+ 
+diff --git a/src/ipa/simple/soft_simple.cpp b/src/ipa/simple/soft_simple.cpp
+index 4fcae6df..9f4e335c 100644
+--- a/src/ipa/simple/soft_simple.cpp
++++ b/src/ipa/simple/soft_simple.cpp
+@@ -75,12 +75,19 @@ protected:
+ 
+ private:
+ 	void updateExposure(double exposureMSV);
++	std::array<float, 4> focusWindow() const;
+ 
+ 	DebayerParams *params_;
+ 	SwIspStats *stats_;
+ 	std::unique_ptr<CameraSensorHelper> camHelper_;
+ 	ControlInfoMap sensorInfoMap_;
+ 
++	/* AfWindows apply with AfMetering Windows; they outlive configure(). */
++	bool afMeteringWindows_ = false;
++	std::optional<Rectangle> afWindow_;
++	/* The sensor area the frames show, in AfWindows coordinates. */
++	Rectangle frameArea_;
++
+ 	/* Local parameter storage */
+ 	struct IPAContext context_;
+ };
+@@ -213,6 +220,9 @@ int IPASoftSimple::configure(const IPAConfigInfo &configInfo)
+ {
+ 	sensorInfoMap_ = configInfo.sensorControls;
+ 	params_->measureFocus = configInfo.measureFocus;
++	frameArea_ = configInfo.sensorInfo.analogCrop;
++	if (frameArea_.isNull())
++		frameArea_ = Rectangle(context_.sensorInfo.activeAreaSize);
+ 
+ 	const ControlInfo &exposureInfo = sensorInfoMap_.find(V4L2_CID_EXPOSURE)->second;
+ 	const ControlInfo &gainInfo = sensorInfoMap_.find(V4L2_CID_ANALOGUE_GAIN)->second;
+@@ -292,6 +302,33 @@ void IPASoftSimple::queueRequest(const uint32_t frame, const ControlList &contro
+ 
+ 	for (const auto &algo : algorithms())
+ 		algo->queueRequest(context_, frame, frameContext, controls);
++
++	if (const auto metering = controls.get(controls::AfMetering))
++		afMeteringWindows_ = *metering == controls::AfMeteringWindows;
++	if (const auto windows = controls.get(controls::AfWindows); windows && !windows->empty())
++		afWindow_ = (*windows)[0];
++}
++
++std::array<float, 4> IPASoftSimple::focusWindow() const
++{
++	const std::array<float, 4> centre = DebayerParams{}.focusWindow;
++	if (!afMeteringWindows_ || !afWindow_ || frameArea_.isNull())
++		return centre;
++
++	const Rectangle window = afWindow_->boundedTo(frameArea_);
++	if (window.isNull())
++		return centre;
++
++	/* A small patch gives a noisy score: measure at least 15% each way. */
++	constexpr float kMinSize = 0.15f;
++	const float width = std::clamp(static_cast<float>(window.width) / frameArea_.width,
++				       kMinSize, 1.0f);
++	const float height = std::clamp(static_cast<float>(window.height) / frameArea_.height,
++					kMinSize, 1.0f);
++	const float cx = (window.x - frameArea_.x + window.width / 2.0f) / frameArea_.width;
++	const float cy = (window.y - frameArea_.y + window.height / 2.0f) / frameArea_.height;
++	return { std::clamp(cx - width / 2, 0.0f, 1.0f - width),
++		 std::clamp(cy - height / 2, 0.0f, 1.0f - height), width, height };
+ }
+ 
+ void IPASoftSimple::computeParams(const uint32_t frame)
+@@ -302,6 +339,7 @@ void IPASoftSimple::computeParams(const uint32_t frame)
+ 	for (const auto &algo : algorithms())
+ 		algo->prepare(context_, frame, frameContext, params_);
+ 	params_->combinedMatrix = context_.activeState.combinedMatrix;
++	params_->focusWindow = focusWindow();
+ 
+ 	setIspParams.emit();
+ }
+diff --git a/src/libcamera/pipeline/simple/simple.cpp b/src/libcamera/pipeline/simple/simple.cpp
+index 5635caef..92fdae7f 100644
+--- a/src/libcamera/pipeline/simple/simple.cpp
++++ b/src/libcamera/pipeline/simple/simple.cpp
+@@ -30,6 +30,7 @@
+ #include <libcamera/camera.h>
+ #include <libcamera/color_space.h>
+ #include <libcamera/control_ids.h>
++#include <libcamera/property_ids.h>
+ #include <libcamera/formats.h>
+ #include <libcamera/geometry.h>
+ #include <libcamera/pixel_format.h>
+@@ -372,6 +373,8 @@ public:
+ 		int32_t referenceScore = 0;
+ 		unsigned int changedSamples = 0;
+ 		bool locked = false;
++		/* Lens position before the scan, kept when no peak is found. */
++		int32_t restPosition = -1;
+ 	} contrastFocus_;
+ 
+ 	/* Application autofocus settings; they outlive configure() and start(). */
+@@ -381,6 +384,8 @@ public:
+ 		bool paused = false;
+ 		bool pauseDeferred = false;
+ 		controls::AfStateEnum result = controls::AfStateIdle;
++		bool meteringWindows = false;
++		Rectangle window;
+ 	} afControl_;
+ 	int32_t lensCode_ = -1;
+ 	void processAfControls(const ControlList &controls);
+@@ -1181,6 +1186,7 @@ void SimpleCameraData::updateContrastFocus(uint32_t frame, const ControlList &me
+ 		const int32_t first = std::max(min, configuredFirst);
+ 		const int32_t last = std::min(max, configuredLast);
+ 		const bool bounded = first < last && (first > min || last < max);
++		af.restPosition = lensCode_;
+ 		startContrastScan(frame, bounded ? first : min, bounded ? last : max, bounded);
+ 		return;
+ 	}
+@@ -1223,7 +1229,10 @@ void SimpleCameraData::updateContrastFocus(uint32_t frame, const ControlList &me
+ 		return;
+ 	}
+ 
+-	if (moveContrastFocus(frame, af.bestPosition)) {
++	/* Without a clear peak (a blank wall), go back instead of guessing. */
++	const int32_t target = weakPeak && af.restPosition >= 0 ? af.restPosition
++							       : af.bestPosition;
++	if (moveContrastFocus(frame, target)) {
+ 		afControl_.triggered = false;
+ 		afControl_.result = weakPeak ? controls::AfStateFailed
+ 					     : controls::AfStateFocused;
+@@ -1234,7 +1243,7 @@ void SimpleCameraData::updateContrastFocus(uint32_t frame, const ControlList &me
+ 		af.locked = true;
+ 		af.referenceScore = 0;
+ 		af.changedSamples = 0;
+-		LOG(SimplePipeline, Info) << "Contrast AF selected position " << af.bestPosition
++		LOG(SimplePipeline, Info) << "Contrast AF selected position " << target
+ 					  << " with score " << af.bestScore;
+ 	}
+ }
+@@ -1274,6 +1283,15 @@ void SimpleCameraData::addAfControls()
+ 	map[&controls::AfTrigger] = ControlInfo(controls::AfTriggerValues);
+ 	map[&controls::AfPause] = ControlInfo(controls::AfPauseValues);
+ 	map[&controls::LensPosition] = ControlInfo(0.0f, kMaxLensDioptres, 1.0f);
++
++	/* The IPA measures focus in the first window, in active area coordinates. */
++	Rectangle area(sensor_->resolution());
++	if (const auto areas = sensor_->properties().get(properties::PixelArrayActiveAreas);
++	    areas && !areas->empty())
++		area = Rectangle((*areas)[0].size());
++	map[&controls::AfMetering] = ControlInfo(controls::AfMeteringValues,
++						 ControlValue(controls::AfMeteringAuto));
++	map[&controls::AfWindows] = ControlInfo(Rectangle{}, area, area);
+ 	controlInfo_ = ControlInfoMap(std::move(map), controls::controls);
+ }
+ 
+@@ -1305,6 +1323,25 @@ void SimpleCameraData::processAfControls(const ControlList &controls)
+ 		}
+ 	}
+ 
++	/* Clients may resend the same region; rescan only when it changes. */
++	bool regionChanged = false;
++	if (const auto metering = controls.get(controls::AfMetering)) {
++		const bool windows = *metering == controls::AfMeteringWindows;
++		regionChanged = windows != a.meteringWindows;
++		a.meteringWindows = windows;
++	}
++	if (const auto windows = controls.get(controls::AfWindows);
++	    windows && !windows->empty() && (*windows)[0] != a.window) {
++		a.window = (*windows)[0];
++		regionChanged |= a.meteringWindows;
++	}
++	if (regionChanged && a.mode == controls::AfModeContinuous) {
++		a.paused = false;
++		a.pauseDeferred = false;
++		a.result = controls::AfStateIdle;
++		restartContrastFocus();
++	}
++
+ 	if (const auto trigger = controls.get(controls::AfTrigger);
+ 	    trigger && a.mode == controls::AfModeAuto) {
+ 		a.triggered = *trigger == controls::AfTriggerStart;
+diff --git a/src/libcamera/software_isp/debayer_egl.cpp b/src/libcamera/software_isp/debayer_egl.cpp
+index 244dfd23..538820f1 100644
+--- a/src/libcamera/software_isp/debayer_egl.cpp
++++ b/src/libcamera/software_isp/debayer_egl.cpp
+@@ -820,7 +820,7 @@ void DebayerEGL::process(uint32_t frame, FrameBuffer *input, FrameBuffer *output
+ 				   BayerFormat::fromPixelFormat(inputPixelFormat_).packing == BayerFormat::Packing::CSI2;
+ 		stats_->setLsc(params, Size(width_, height_));
+ 		stats_->processFrame(frame, 0, inMapped.value(), Size(width_, height_),
+-				     params.tiledAwb, focus);
++				     params.tiledAwb, focus, params.focusWindow);
+ 	}
+ 	inDmaSyncer.reset();
+ 
+diff --git a/src/libcamera/software_isp/swstats_cpu.cpp b/src/libcamera/software_isp/swstats_cpu.cpp
+index d938f302..902a4048 100644
+--- a/src/libcamera/software_isp/swstats_cpu.cpp
++++ b/src/libcamera/software_isp/swstats_cpu.cpp
+@@ -686,13 +686,20 @@ void SwStatsCpu::processAwbTiles(const MappedFrameBuffer &in, Size size)
+ 	}
+ }
+ 
+-int32_t SwStatsCpu::measureFocus(const MappedFrameBuffer &in, Size size) const
++int32_t SwStatsCpu::measureFocus(const MappedFrameBuffer &in, Size size,
++				 const std::array<float, 4> &window) const
+ {
+-	/* Compare same-phase green pixels in the central two thirds. */
+-	const unsigned int left = (size.width / 6 + 7) & ~7u;
+-	const unsigned int top = (size.height / 6 + 7) & ~7u;
+-	const unsigned int right = size.width - left;
+-	const unsigned int bottom = size.height - top;
++	/*
++	 * Compare same-phase green pixels in the window. Keep its origin on
++	 * a multiple of 8 so that the samples stay on the same Bayer phase.
++	 */
++	const auto edge = [](float fraction, unsigned int length) {
++		return static_cast<unsigned int>(std::clamp(fraction, 0.0f, 1.0f) * length);
++	};
++	const unsigned int left = edge(window[0], size.width) & ~7u;
++	const unsigned int top = edge(window[1], size.height) & ~7u;
++	const unsigned int right = edge(window[0] + window[2], size.width);
++	const unsigned int bottom = edge(window[1] + window[3], size.height);
+ 	const uint8_t *data = in.planes()[0].data();
+ 	uint64_t energy = 0, light = 0;
+ 	for (unsigned int y = top; y + 4 < bottom; y += 8) {
+@@ -719,6 +726,7 @@ int32_t SwStatsCpu::measureFocus(const MappedFrameBuffer &in, Size size) const
+  * \param[in] inputSize Size of the BGGR RAW10 frame
+  * \param[in] tiledAwb Enable tiled white balance statistics
+  * \param[in] measureFocus Enable contrast autofocus statistics
++ * \param[in] focusWindow Contrast autofocus region, as fractions of the frame
+  *
+  * This may only be called after a successful setWindow() call.
+  */
+@@ -790,7 +798,8 @@ void SwStatsCpu::prepareLscLine(unsigned int y)
+ }
+ 
+ void SwStatsCpu::processFrame(uint32_t frame, uint32_t bufferId, MappedFrameBuffer &input,
+-			      Size inputSize, bool tiledAwb, bool measureFocus)
++			      Size inputSize, bool tiledAwb, bool measureFocus,
++			      const std::array<float, 4> &focusWindow)
+ {
+ 	if (frame % kStatPerNumFrames) {
+ 		finishFrame(frame, bufferId);
+@@ -804,7 +813,7 @@ void SwStatsCpu::processFrame(uint32_t frame, uint32_t bufferId, MappedFrameBuff
+ 			 stats0_ == &SwStatsCpu::statsGBRG10PLine0))
+ 		processAwbTiles(input, inputSize);
+ 	if (measureFocus)
+-		sharedStats_->focusFoM = this->measureFocus(input, inputSize);
++		sharedStats_->focusFoM = this->measureFocus(input, inputSize, focusWindow);
+ 	finishFrame(frame, bufferId);
+ 	bench_.finishFrame();
+ }
+-- 
+2.56.1
+
