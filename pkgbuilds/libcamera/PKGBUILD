@@ -1,7 +1,7 @@
 pkgbase=libcamera
 pkgname=(libcamera libcamera-ipa libcamera-tools)
 pkgver=0.7.2
-pkgrel=4.18
+pkgrel=4.19
 pkgdesc="A complex camera support library for Linux, Android, and ChromeOS (asphalt sensor helpers)"
 arch=(aarch64)
 url="https://libcamera.org/"

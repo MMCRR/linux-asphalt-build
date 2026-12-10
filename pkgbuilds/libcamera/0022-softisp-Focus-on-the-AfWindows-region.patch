@@ -1,4 +1,4 @@
-From 3899d0059ab216c71996d50b1480e6c9679d9662 Mon Sep 17 00:00:00 2001
+From 0f6c99ff0d0e915aaf0b82b6f2febdf85cfae994 Mon Sep 17 00:00:00 2001
 From: asphalt <asphalt@localhost>
 Date: Fri, 11 Dec 2026 01:37:28 +0800
 Subject: [PATCH] softisp: Focus on the AfWindows region
@@ -10,16 +10,20 @@ small patch gives a noisy score) and the statistics measure focus there
 instead of in the central two thirds. In continuous mode a new region
 restarts the scan; a client resending the same region does not.
 
+Some clients (cam capture scripts, libcamera-rs) send a single window as a
+plain Rectangle rather than a one-element array; accept both instead of
+asserting in ControlValue::get().
+
 A scan without a clear peak (a tap on a blank wall) now returns the lens to
 where it was before the scan, instead of driving it to a noise maximum.
 ---
  .../internal/software_isp/debayer_params.h    |  2 +
  .../internal/software_isp/swstats_cpu.h       |  6 ++-
- src/ipa/simple/soft_simple.cpp                | 38 +++++++++++++++++
- src/libcamera/pipeline/simple/simple.cpp      | 41 ++++++++++++++++++-
+ src/ipa/simple/soft_simple.cpp                | 49 +++++++++++++++++++
+ src/libcamera/pipeline/simple/simple.cpp      | 44 ++++++++++++++++-
  src/libcamera/software_isp/debayer_egl.cpp    |  2 +-
- src/libcamera/software_isp/swstats_cpu.cpp    | 25 +++++++----
- 6 files changed, 101 insertions(+), 13 deletions(-)
+ src/libcamera/software_isp/swstats_cpu.cpp    | 25 +++++++---
+ 6 files changed, 115 insertions(+), 13 deletions(-)
 
 diff --git a/include/libcamera/internal/software_isp/debayer_params.h b/include/libcamera/internal/software_isp/debayer_params.h
 index fb4afe08..d1f73774 100644
@@ -59,7 +63,7 @@ index fc966325..7a60af1f 100644
  	processFrameFn processFrame_;
  
 diff --git a/src/ipa/simple/soft_simple.cpp b/src/ipa/simple/soft_simple.cpp
-index 4fcae6df..9f4e335c 100644
+index 4fcae6df..a63aa084 100644
 --- a/src/ipa/simple/soft_simple.cpp
 +++ b/src/ipa/simple/soft_simple.cpp
 @@ -75,12 +75,19 @@ protected:
@@ -92,15 +96,26 @@ index 4fcae6df..9f4e335c 100644
  
  	const ControlInfo &exposureInfo = sensorInfoMap_.find(V4L2_CID_EXPOSURE)->second;
  	const ControlInfo &gainInfo = sensorInfoMap_.find(V4L2_CID_ANALOGUE_GAIN)->second;
-@@ -292,6 +302,33 @@ void IPASoftSimple::queueRequest(const uint32_t frame, const ControlList &contro
+@@ -292,6 +302,44 @@ void IPASoftSimple::queueRequest(const uint32_t frame, const ControlList &contro
  
  	for (const auto &algo : algorithms())
  		algo->queueRequest(context_, frame, frameContext, controls);
 +
 +	if (const auto metering = controls.get(controls::AfMetering))
 +		afMeteringWindows_ = *metering == controls::AfMeteringWindows;
-+	if (const auto windows = controls.get(controls::AfWindows); windows && !windows->empty())
-+		afWindow_ = (*windows)[0];
++	/*
++	 * AfWindows is an array, but some clients (cam scripts, libcamera-rs)
++	 * send a single window as a plain Rectangle. Take either.
++	 */
++	if (controls.contains(controls::AfWindows.id())) {
++		const ControlValue &windows = controls.get(controls::AfWindows.id());
++		if (windows.type() == ControlTypeRectangle) {
++			if (!windows.isArray())
++				afWindow_ = windows.get<Rectangle>();
++			else if (const auto list = windows.get<Span<const Rectangle>>(); !list.empty())
++				afWindow_ = list[0];
++		}
++	}
 +}
 +
 +std::array<float, 4> IPASoftSimple::focusWindow() const
@@ -126,7 +141,7 @@ index 4fcae6df..9f4e335c 100644
  }
  
  void IPASoftSimple::computeParams(const uint32_t frame)
-@@ -302,6 +339,7 @@ void IPASoftSimple::computeParams(const uint32_t frame)
+@@ -302,6 +350,7 @@ void IPASoftSimple::computeParams(const uint32_t frame)
  	for (const auto &algo : algorithms())
  		algo->prepare(context_, frame, frameContext, params_);
  	params_->combinedMatrix = context_.activeState.combinedMatrix;
@@ -135,7 +150,7 @@ index 4fcae6df..9f4e335c 100644
  	setIspParams.emit();
  }
 diff --git a/src/libcamera/pipeline/simple/simple.cpp b/src/libcamera/pipeline/simple/simple.cpp
-index 5635caef..92fdae7f 100644
+index 5635caef..0e26882e 100644
 --- a/src/libcamera/pipeline/simple/simple.cpp
 +++ b/src/libcamera/pipeline/simple/simple.cpp
 @@ -30,6 +30,7 @@
@@ -155,16 +170,17 @@ index 5635caef..92fdae7f 100644
  	} contrastFocus_;
  
  	/* Application autofocus settings; they outlive configure() and start(). */
-@@ -381,6 +384,8 @@ public:
+@@ -381,6 +384,9 @@ public:
  		bool paused = false;
  		bool pauseDeferred = false;
  		controls::AfStateEnum result = controls::AfStateIdle;
 +		bool meteringWindows = false;
-+		Rectangle window;
++		/* As sent: some clients send one window as a plain Rectangle. */
++		ControlValue window;
  	} afControl_;
  	int32_t lensCode_ = -1;
  	void processAfControls(const ControlList &controls);
-@@ -1181,6 +1186,7 @@ void SimpleCameraData::updateContrastFocus(uint32_t frame, const ControlList &me
+@@ -1181,6 +1187,7 @@ void SimpleCameraData::updateContrastFocus(uint32_t frame, const ControlList &me
  		const int32_t first = std::max(min, configuredFirst);
  		const int32_t last = std::min(max, configuredLast);
  		const bool bounded = first < last && (first > min || last < max);
@@ -172,7 +188,7 @@ index 5635caef..92fdae7f 100644
  		startContrastScan(frame, bounded ? first : min, bounded ? last : max, bounded);
  		return;
  	}
-@@ -1223,7 +1229,10 @@ void SimpleCameraData::updateContrastFocus(uint32_t frame, const ControlList &me
+@@ -1223,7 +1230,10 @@ void SimpleCameraData::updateContrastFocus(uint32_t frame, const ControlList &me
  		return;
  	}
  
@@ -184,7 +200,7 @@ index 5635caef..92fdae7f 100644
  		afControl_.triggered = false;
  		afControl_.result = weakPeak ? controls::AfStateFailed
  					     : controls::AfStateFocused;
-@@ -1234,7 +1243,7 @@ void SimpleCameraData::updateContrastFocus(uint32_t frame, const ControlList &me
+@@ -1234,7 +1244,7 @@ void SimpleCameraData::updateContrastFocus(uint32_t frame, const ControlList &me
  		af.locked = true;
  		af.referenceScore = 0;
  		af.changedSamples = 0;
@@ -193,7 +209,7 @@ index 5635caef..92fdae7f 100644
  					  << " with score " << af.bestScore;
  	}
  }
-@@ -1274,6 +1283,15 @@ void SimpleCameraData::addAfControls()
+@@ -1274,6 +1284,15 @@ void SimpleCameraData::addAfControls()
  	map[&controls::AfTrigger] = ControlInfo(controls::AfTriggerValues);
  	map[&controls::AfPause] = ControlInfo(controls::AfPauseValues);
  	map[&controls::LensPosition] = ControlInfo(0.0f, kMaxLensDioptres, 1.0f);
@@ -209,7 +225,7 @@ index 5635caef..92fdae7f 100644
  	controlInfo_ = ControlInfoMap(std::move(map), controls::controls);
  }
  
-@@ -1305,6 +1323,25 @@ void SimpleCameraData::processAfControls(const ControlList &controls)
+@@ -1305,6 +1324,27 @@ void SimpleCameraData::processAfControls(const ControlList &controls)
  		}
  	}
  
@@ -220,10 +236,12 @@ index 5635caef..92fdae7f 100644
 +		regionChanged = windows != a.meteringWindows;
 +		a.meteringWindows = windows;
 +	}
-+	if (const auto windows = controls.get(controls::AfWindows);
-+	    windows && !windows->empty() && (*windows)[0] != a.window) {
-+		a.window = (*windows)[0];
-+		regionChanged |= a.meteringWindows;
++	if (controls.contains(controls::AfWindows.id())) {
++		const ControlValue &windows = controls.get(controls::AfWindows.id());
++		if (windows != a.window) {
++			a.window = windows;
++			regionChanged |= a.meteringWindows;
++		}
 +	}
 +	if (regionChanged && a.mode == controls::AfModeContinuous) {
 +		a.paused = false;
