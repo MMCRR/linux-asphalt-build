@@ -1,7 +1,7 @@
 pkgbase=libcamera
 pkgname=(libcamera libcamera-ipa libcamera-tools)
 pkgver=0.7.2
-pkgrel=4.19
+pkgrel=4.20
 pkgdesc="A complex camera support library for Linux, Android, and ChromeOS (asphalt sensor helpers)"
 arch=(aarch64)
 url="https://libcamera.org/"
@@ -36,6 +36,7 @@ source=(
   0020-pipeline-simple-Expose-contrast-autofocus-controls.patch
   0021-ipa-simple-awb-Add-AWB-lock-manual-gains-colour-temp.patch
   0022-softisp-Focus-on-the-AfWindows-region.patch
+  0023-pipeline-simple-Faster-contrast-AF-scans-keep-tapped.patch
 )
 sha512sums=('a5656356617a01a7e8feb535380869d38b7c58139c7f99385af355629d3e1927bbd8847f7bec755c753c72f6b065df76de53c15f9af2e5901e83e7a144a2ddcd'
             SKIP SKIP SKIP
@@ -45,6 +46,7 @@ sha512sums=('a5656356617a01a7e8feb535380869d38b7c58139c7f99385af355629d3e1927bbd
             'b6e6d21ff5f7de3f61d2778ff3a58e0414d77cbcbefc17c7440b1a04a97e886c008c6db42ab00acd0a18f6a0dfebdf7dfef9ce4c455f9db4e3295096ada5d64a'
             'f662a66b2154f1358b2a9b96b9d468600df939db25f52eb7b3eacb75daaeaff8e5cb7950b2e76789a57da5dd589c5cfb795b77d5f7a07a3671c4c2dfb08f5df5'
             '50d3f5fdd72e659380fb43adc0286d4c78784f314854b2079e2a8c86df326542e00ffd62f65a8e64393f244a378787cc6c93fec50decff217e8640e22815b543'
+            SKIP
             SKIP
             SKIP
             SKIP
