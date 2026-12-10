@@ -1,0 +1,28 @@
+# SPDX-License-Identifier: CC0-1.0
+#
+# SK Hynix Hi-1339 rear main camera (TB320FC PRC module), first pass.
+# Not calibrated yet: no CCM, no lens shading, grey-world AWB. Denoise,
+# sharpen, gamma and AGC limits follow the ov13b10 rear module's tuning.
+# The dw9768-compatible VCM is linked through the DT lens-focus phandle.
+%YAML 1.1
+---
+version: 1
+contrast-autofocus: true
+algorithms:
+  - BlackLevel:
+  - Awb:
+  - Denoise:
+      gain:   [ 1.0, 2.0, 4.0, 16.0 ]
+      luma:   [ 0.0, 0.005, 0.015, 0.03 ]
+      chroma: [ 0.0, 0.02, 0.05, 0.12 ]
+  - Sharpen:
+      gain:      [ 1.0, 4.0, 16.0 ]
+      amount:    [ 0.7, 0.4, 0.15 ]
+      threshold: 0.008
+  - Adjust:
+      gamma:
+        gain:  [ 1.0, 4.0, 16.0 ]
+        value: [ 2.2, 2.35, 2.6 ]
+  - Agc:
+      max-exposure-time: 80000
+...

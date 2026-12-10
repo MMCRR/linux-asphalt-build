@@ -1,0 +1,62 @@
+From d2a8540a62108519b460a448e350435e11b860ce Mon Sep 17 00:00:00 2001
+From: asphalt <asphalt@localhost>
+Date: Fri, 11 Dec 2026 00:58:20 +0800
+Subject: [PATCH] libipa: camera_sensor_helper: Add Hi-1339 helper and sensor
+ properties
+
+The SK Hynix Hi-1339 analogue gain register (0x0212) is a linear code with
+gain = (code + 16) / 16, 1x to 16x. Black level is 64 at 10 bits. Pixel
+size 1.12um; exposure and gain take effect after the same number of frames.
+---
+ src/ipa/libipa/camera_sensor_helper.cpp           | 13 +++++++++++++
+ src/libcamera/sensor/camera_sensor_properties.cpp | 10 ++++++++++
+ 2 files changed, 23 insertions(+)
+
+diff --git a/src/ipa/libipa/camera_sensor_helper.cpp b/src/ipa/libipa/camera_sensor_helper.cpp
+index 86a07989..895e7017 100644
+--- a/src/ipa/libipa/camera_sensor_helper.cpp
++++ b/src/ipa/libipa/camera_sensor_helper.cpp
+@@ -520,6 +520,19 @@ public:
+ };
+ REGISTER_CAMERA_SENSOR_HELPER("gc08a3", CameraSensorHelperGc08a3)
+ 
++class CameraSensorHelperHi1339 : public CameraSensorHelper
++{
++public:
++	CameraSensorHelperHi1339()
++	{
++		/* Black level of 64 at 10 bits */
++		blackLevel_ = 4096;
++		/* Analogue gain = (code + 16) / 16, 0x00 (1x) to 0xf0 (16x) */
++		gain_ = AnalogueGainLinear{ 1, 16, 0, 16 };
++	}
++};
++REGISTER_CAMERA_SENSOR_HELPER("hi1339", CameraSensorHelperHi1339)
++
+ class CameraSensorHelperHm1246 : public CameraSensorHelper
+ {
+ public:
+diff --git a/src/libcamera/sensor/camera_sensor_properties.cpp b/src/libcamera/sensor/camera_sensor_properties.cpp
+index 3bbf7697..3f225017 100644
+--- a/src/libcamera/sensor/camera_sensor_properties.cpp
++++ b/src/libcamera/sensor/camera_sensor_properties.cpp
+@@ -132,6 +132,16 @@ const CameraSensorProperties *CameraSensorProperties::get(const std::string &sen
+ 				.hblankDelay = 2
+ 			},
+ 		} },
++		{ "hi1339", {
++			.unitCellSize = { 1120, 1120 },
++			.testPatternModes = {},
++			.sensorDelays = {
++				.exposureDelay = 2,
++				.gainDelay = 2,
++				.vblankDelay = 2,
++				.hblankDelay = 2
++			},
++		} },
+ 		{ "hi846", {
+ 			.unitCellSize = { 1120, 1120 },
+ 			.testPatternModes = {
+-- 
+2.56.1
+

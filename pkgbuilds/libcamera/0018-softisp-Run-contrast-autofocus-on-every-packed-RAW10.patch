@@ -1,0 +1,99 @@
+From f8ecfe24cc3a3f8d965841dcfd39f33328b1ede0 Mon Sep 17 00:00:00 2001
+From: asphalt <asphalt@localhost>
+Date: Fri, 11 Dec 2026 01:01:47 +0800
+Subject: [PATCH] softisp: Run contrast autofocus on every packed RAW10 Bayer
+ order
+
+Contrast AF only ran for SBGGR10_CSI2P and measured byte 1 of each packed
+group on even rows, which is green only for BGGR/RGGB. Accept any 10-bit
+CSI-2 packed Bayer format and sample byte 0 for GBRG/GRBG sensors such as
+the Hi-1339.
+---
+ include/libcamera/internal/software_isp/swstats_cpu.h | 2 ++
+ src/libcamera/pipeline/simple/simple.cpp              | 4 +++-
+ src/libcamera/software_isp/debayer_egl.cpp            | 4 +++-
+ src/libcamera/software_isp/swstats_cpu.cpp            | 4 +++-
+ 4 files changed, 11 insertions(+), 3 deletions(-)
+
+diff --git a/include/libcamera/internal/software_isp/swstats_cpu.h b/include/libcamera/internal/software_isp/swstats_cpu.h
+index 8fba2af8..fc966325 100644
+--- a/include/libcamera/internal/software_isp/swstats_cpu.h
++++ b/include/libcamera/internal/software_isp/swstats_cpu.h
+@@ -125,6 +125,8 @@ private:
+ 
+ 	unsigned int xShift_;
+ 	unsigned int stride_;
++	/* Byte of the packed RAW10 group holding the even rows' green pixel */
++	unsigned int focusGreenByte_ = 1;
+ 	unsigned int sumShift_;
+ 
+ 	/*
+diff --git a/src/libcamera/pipeline/simple/simple.cpp b/src/libcamera/pipeline/simple/simple.cpp
+index 9f36df91..06720670 100644
+--- a/src/libcamera/pipeline/simple/simple.cpp
++++ b/src/libcamera/pipeline/simple/simple.cpp
+@@ -35,6 +35,7 @@
+ #include <libcamera/pixel_format.h>
+ #include <libcamera/stream.h>
+ 
++#include "libcamera/internal/bayer_format.h"
+ #include "libcamera/internal/camera.h"
+ #include "libcamera/internal/camera_manager.h"
+ #include "libcamera/internal/camera_lens.h"
+@@ -1780,7 +1781,8 @@ int SimplePipelineHandler::configure(Camera *camera, CameraConfiguration *c)
+ 		configInfo.sensorControls = data->sensor_->controls();
+ 		configInfo.measureFocus = data->swIsp_->contrastAfEnabled() &&
+ 					  data->sensor_->focusLens() &&
+-					  inputCfg.pixelFormat == formats::SBGGR10_CSI2P;
++					  BayerFormat::fromPixelFormat(inputCfg.pixelFormat).bitDepth == 10 &&
++					  BayerFormat::fromPixelFormat(inputCfg.pixelFormat).packing == BayerFormat::Packing::CSI2;
+ 		data->contrastFocus_.enabled = configInfo.measureFocus;
+ 		return data->swIsp_->configure(inputCfg, outputCfgs, configInfo);
+ 	}
+diff --git a/src/libcamera/software_isp/debayer_egl.cpp b/src/libcamera/software_isp/debayer_egl.cpp
+index 014590e0..244dfd23 100644
+--- a/src/libcamera/software_isp/debayer_egl.cpp
++++ b/src/libcamera/software_isp/debayer_egl.cpp
+@@ -7,6 +7,7 @@
+  *
+  */
+ 
++#include "libcamera/internal/bayer_format.h"
+ #include "debayer_egl.h"
+ 
+ #include <algorithm>
+@@ -815,7 +816,8 @@ void DebayerEGL::process(uint32_t frame, FrameBuffer *input, FrameBuffer *output
+ 			inMapped.emplace(input, MappedFrameBuffer::MapFlag::Read);
+ 		}
+ 		const bool focus = params.measureFocus &&
+-				   inputPixelFormat_ == formats::SBGGR10_CSI2P;
++				   BayerFormat::fromPixelFormat(inputPixelFormat_).bitDepth == 10 &&
++				   BayerFormat::fromPixelFormat(inputPixelFormat_).packing == BayerFormat::Packing::CSI2;
+ 		stats_->setLsc(params, Size(width_, height_));
+ 		stats_->processFrame(frame, 0, inMapped.value(), Size(width_, height_),
+ 				     params.tiledAwb, focus);
+diff --git a/src/libcamera/software_isp/swstats_cpu.cpp b/src/libcamera/software_isp/swstats_cpu.cpp
+index deac2458..d938f302 100644
+--- a/src/libcamera/software_isp/swstats_cpu.cpp
++++ b/src/libcamera/software_isp/swstats_cpu.cpp
+@@ -503,6 +503,8 @@ int SwStatsCpu::configure(const StreamConfiguration &inputCfg, unsigned int stat
+ 
+ 	BayerFormat bayerFormat =
+ 		BayerFormat::fromPixelFormat(inputCfg.pixelFormat);
++	focusGreenByte_ = (bayerFormat.order == BayerFormat::GBRG ||
++			   bayerFormat.order == BayerFormat::GRBG) ? 0 : 1;
+ 
+ 	if (bayerFormat.packing == BayerFormat::Packing::None &&
+ 	    setupStandardBayerOrder(bayerFormat.order) == 0) {
+@@ -697,7 +699,7 @@ int32_t SwStatsCpu::measureFocus(const MappedFrameBuffer &in, Size size) const
+ 		const uint8_t *row = data + y * stride_;
+ 		const uint8_t *below = row + 4 * stride_;
+ 		for (unsigned int x = left; x + 4 < right; x += 8) {
+-			const unsigned int offset = x * 5 / 4 + 1;
++			const unsigned int offset = x * 5 / 4 + focusGreenByte_;
+ 			const int green = row[offset];
+ 			const int horizontal = std::max(std::abs(green - row[offset + 5]) - 3, 0);
+ 			const int vertical = std::max(std::abs(green - below[offset]) - 3, 0);
+-- 
+2.56.1
+
