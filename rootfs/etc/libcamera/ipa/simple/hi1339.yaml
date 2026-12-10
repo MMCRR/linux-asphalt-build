@@ -11,6 +11,14 @@ contrast-autofocus: true
 algorithms:
   - BlackLevel:
   - Awb:
+      # Neutral locus [kelvin, R/G, B/G] for ColourTemperature and the AwbMode
+      # presets. Borrowed from the ov13b10 rear module (5500 K and 2850 K,
+      # extended in mired); not measured on the Hi-1339 yet.
+      locus:
+        - [ 2500, 1.004, 0.347 ]
+        - [ 2850, 0.889, 0.424 ]
+        - [ 5500, 0.493, 0.690 ]
+        - [ 7500, 0.379, 0.766 ]
   - Denoise:
       gain:   [ 1.0, 2.0, 4.0, 16.0 ]
       luma:   [ 0.0, 0.005, 0.015, 0.03 ]
