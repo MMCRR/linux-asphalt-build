@@ -96,7 +96,7 @@ jobs:
           run-id: ${{ inputs.kernel_run || github.run_id }}
       - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131
         with:
-          name: only_kernel
+          name: userland
           path: release-assets
       - name: 发布镜像、软件包和校验值
         env:
