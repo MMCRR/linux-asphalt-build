@@ -1,0 +1,120 @@
+name: 构建 Asphalt 内核镜像
+
+on:
+  workflow_dispatch:
+    inputs:
+      kernel_run:
+        description: 复用同仓库之前成功的内核作业，填入对应运行 ID
+        type: string
+        required: false
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  KERNEL_REF: 5efa727f15bafd3572df1d804b0c5392fdab7186
+  FIRMWARE_REF: 54f47c727c8466f743c33f1d52910a59836802f0
+
+jobs:
+  kernel:
+    name: 构建 ARM64 内核和启动镜像
+    if: ${{ inputs.kernel_run == '' }}
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 100
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          repository: lenovo-basements/lenovo-sm8475-mainline
+          ref: ${{ env.KERNEL_REF }}
+          path: kernel-source
+          persist-credentials: false
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          repository: lenovo-basements/asphalt-firmware
+          ref: ${{ env.FIRMWARE_REF }}
+          path: firmware
+          persist-credentials: false
+      - name: 安装内核工具链
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            bc bison clang-18 flex kmod libclang-18-dev libelf-dev libssl-dev lld-18 llvm-18 lz4
+          sudo apt-get clean
+          rustup component add rust-src --toolchain stable
+          cargo +stable install --locked --version 0.72.1 bindgen-cli
+          df -h "$GITHUB_WORKSPACE"
+      - name: 准备 Arch Linux ARM 静态 BusyBox
+        run: |
+          cd "$RUNNER_TEMP"
+          busybox_package=busybox-1.36.1-4-aarch64.pkg.tar.xz
+          curl --fail --location --retry 4 --output "$busybox_package" \
+            "https://ca.us.mirror.archlinuxarm.org/aarch64/extra/$busybox_package"
+          printf '%s  %s\n' c0e190efeac55ad97a3461ddf680171c02bbce40f66f05e2cb57b4a58b0efdff "$busybox_package" | sha256sum -c -
+          tar -xOf "$busybox_package" usr/bin/busybox > busybox
+          chmod 755 busybox
+          ./busybox --list | grep -Fx blkid
+      - name: 编译并验证启动镜像
+        env:
+          LIBCLANG_PATH: /usr/lib/llvm-18/lib
+          RUSTUP_TOOLCHAIN: stable
+        run: |
+          export PATH="/usr/lib/llvm-18/bin:$PATH"
+          printf '%s\n' CONFIG_DEBUG_INFO_NONE=y > "$RUNNER_TEMP/ci.config"
+          scripts/kernel/build-kernel.sh --src "$PWD/kernel-source" --out "$PWD/kernel-build" \
+            --artifacts "$PWD/kernel-out" --busybox "$RUNNER_TEMP/busybox" --firmware-dir "$PWD/firmware" \
+            --defconfig y700.config --fragment "$RUNNER_TEMP/ci.config"
+          (cd kernel-out/flash && sha256sum -c SHA256SUMS)
+          du -sh kernel-source kernel-build kernel-out
+          df -h "$GITHUB_WORKSPACE"
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: kernel
+          path: kernel-out
+          if-no-files-found: error
+          retention-days: 3
+
+  release:
+    name: 发布构建产物
+    runs-on: ubuntu-24.04
+    needs: [kernel]
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131
+        with:
+          name: kernel
+          path: kernel-out
+          github-token: ${{ inputs.kernel_run != '' && github.token || '' }}
+          run-id: ${{ inputs.kernel_run || github.run_id }}
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131
+        with:
+          name: only_kernel
+          path: release-assets
+      - name: 发布镜像、软件包和校验值
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cp kernel-out/flash/{boot.img,vendor_boot.img} release-assets/
+          tar -I 'zstd -T2' -cf release-assets/asphalt-kernel.tar.zst -C kernel-out .
+          (cd release-assets && sha256sum -- * > SHA256SUMS)
+          tag="build-$GITHUB_RUN_ID"
+          {
+            printf 'Lenovo Legion Y700 2023（TB320FC）ARM64 镜像，包含 Hyprland 桌面。\n\n'
+            printf '内核提交 `%s`，固件提交 `%s`。\n\n' "$KERNEL_REF" "$FIRMWARE_REF"
+            printf '先用 `sha256sum -c SHA256SUMS` 校验下载文件。\n\n'
+            printf '设备操作见[上游构建指南](https://github.com/lenovo-basements/linux-asphalt-build/blob/main/scripts/README.md)。操作前备份 `persist`、`sn` 和 `oemowninfo`，首次登录时修改 `alarm` 和 `root` 的默认密码。\n'
+          } > release-notes.md
+          if ! gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release create "$tag" --repo "$GITHUB_REPOSITORY" --draft --target "$GITHUB_SHA" \
+              --title "Asphalt ARM64 · $GITHUB_RUN_NUMBER" --notes-file release-notes.md
+          fi
+          gh release upload "$tag" release-assets/* --repo "$GITHUB_REPOSITORY" --clobber
+          gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --draft=false
