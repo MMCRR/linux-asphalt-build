@@ -3,10 +3,10 @@
 set -euo pipefail
 
 TARGET_ROOT=""
-USERNAME="alarm"
+USERNAME="xiaolv"
 PASSWORD=""
-HOSTNAME="asphalt"
-TIMEZONE="UTC"
+HOSTNAME="Y700"
+TIMEZONE="UTC+8"
 TARBALL_PATH=""
 DESKTOP="none"
 ENABLE_AUTOLOGIN=1
@@ -14,7 +14,7 @@ FIRMWARE_SRC=""
 GREETER_INSTALL=""
 EXTRA_PACKAGES=""
 USER_SHELL="/bin/bash"
-SSH_KEY=""
+SSH_KEY="ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIML/y9+x5xoyaFGolWt2AdAA2mF85CyO0cwnnqch7ms5 lvhed@DESKTOP-BVS19KI"
 
 usage() {
     cat <<EOF
@@ -44,73 +44,73 @@ EOF
     exit 0
 }
 
-while [[ $# -gt 0 ]]; do
-    case "$1" in
-        --target)
-            TARGET_ROOT="$2"
-            shift 2
-            ;;
-        --user)
-            USERNAME="$2"
-            shift 2
-            ;;
-        --password)
-            PASSWORD="$2"
-            shift 2
-            ;;
-        --hostname)
-            HOSTNAME="$2"
-            shift 2
-            ;;
-        --timezone)
-            TIMEZONE="$2"
-            shift 2
-            ;;
-        --tarball)
-            TARBALL_PATH="$2"
-            shift 2
-            ;;
-        --firmware-dir)
-            FIRMWARE_SRC="$2"
-            shift 2
-            ;;
-        --desktop)
-            DESKTOP="$2"
-            shift 2
-            ;;
-        --no-gnome)
-            DESKTOP="none"
-            shift
-            ;;
-        --greeter)
-            GREETER_INSTALL="$2"
-            shift 2
-            ;;
-        --extra-packages)
-            EXTRA_PACKAGES="$2"
-            shift 2
-            ;;
-        --shell)
-            USER_SHELL="$2"
-            shift 2
-            ;;
-        --ssh-key)
-            SSH_KEY="$2"
-            shift 2
-            ;;
-        --no-autologin)
-            ENABLE_AUTOLOGIN=0
-            shift
-            ;;
-        -h|--help)
-            usage
-            ;;
-        *)
-            echo "Unknown argument: $1" >&2
-            exit 1
-            ;;
-    esac
-done
+#while [[ $# -gt 0 ]]; do
+#    case "$1" in
+#        --target)
+#            TARGET_ROOT="$2"
+#            shift 2
+#            ;;
+#        --user)
+#            USERNAME="$2"
+#            shift 2
+#            ;;
+#        --password)
+#            PASSWORD="$2"
+#            shift 2
+#            ;;
+#        --hostname)
+#            HOSTNAME="$2"
+#            shift 2
+#            ;;
+#        --timezone)
+#            TIMEZONE="$2"
+#            shift 2
+#            ;;
+#        --tarball)
+#            TARBALL_PATH="$2"
+#            shift 2
+#            ;;
+#        --firmware-dir)
+#            FIRMWARE_SRC="$2"
+#            shift 2
+#            ;;
+#        --desktop)
+#            DESKTOP="$2"
+#            shift 2
+#            ;;
+#        --no-gnome)
+#            DESKTOP="none"
+#            shift
+#            ;;
+#        --greeter)
+#            GREETER_INSTALL="$2"
+#            shift 2
+ #           ;;
+ #       --extra-packages)
+ #           EXTRA_PACKAGES="$2"
+ #           shift 2
+ #           ;;
+ #       --shell)
+ #           USER_SHELL="$2"
+ #           shift 2
+ #           ;;
+ #       --ssh-key)
+ #           SSH_KEY="$2"
+ #           shift 2
+ #           ;;
+ #       --no-autologin)
+#            ENABLE_AUTOLOGIN=0
+#            shift
+#            ;;
+#        -h|--help)
+#            usage
+#            ;;
+#        *)
+#            echo "Unknown argument: $1" >&2
+#            exit 1
+#            ;;
+#    esac
+#done
 
 if [[ -z "$TARGET_ROOT" ]]; then
     echo "Error: --target directory is required." >&2
