@@ -16,8 +16,8 @@ defaults:
     shell: bash
 
 env:
-  KERNEL_REF: 5efa727f15bafd3572df1d804b0c5392fdab7186
-  FIRMWARE_REF: 54f47c727c8466f743c33f1d52910a59836802f0
+  #KERNEL_REF: 5efa727f15bafd3572df1d804b0c5392fdab7186
+  #FIRMWARE_REF: 54f47c727c8466f743c33f1d52910a59836802f0
 
 jobs:
   kernel:
@@ -32,13 +32,13 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           repository: lenovo-basements/lenovo-sm8475-mainline
-          ref: ${{ env.KERNEL_REF }}
+          #ref: ${{ env.KERNEL_REF }}
           path: kernel-source
           persist-credentials: false
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           repository: lenovo-basements/asphalt-firmware
-          ref: ${{ env.FIRMWARE_REF }}
+          #ref: ${{ env.FIRMWARE_REF }}
           path: firmware
           persist-credentials: false
       - name: 安装内核工具链
