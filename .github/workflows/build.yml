@@ -15,7 +15,7 @@ defaults:
   run:
     shell: bash
 
-env:
+#env:
   #KERNEL_REF: 5efa727f15bafd3572df1d804b0c5392fdab7186
   #FIRMWARE_REF: 54f47c727c8466f743c33f1d52910a59836802f0
 
