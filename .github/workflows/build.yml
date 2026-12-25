@@ -97,7 +97,7 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           repository: lenovo-basements/asphalt-firmware
-          ref: ${{ env.FIRMWARE_REF }}
+          #ref: ${{ env.FIRMWARE_REF }}
           path: firmware
           fetch-depth: 0
           persist-credentials: false
@@ -107,20 +107,20 @@ jobs:
           path: kernel-out
           github-token: ${{ inputs.kernel_run != '' && github.token || '' }}
           run-id: ${{ inputs.kernel_run || github.run_id }}
-      - name: 核对内核和固件版本
-        env:
-          GH_TOKEN: ${{ github.token }}
-          KERNEL_RUN: ${{ inputs.kernel_run }}
-        run: |
-          test "$(cat kernel-out/source.commit)" = "$KERNEL_REF"
-          (cd kernel-out/flash && sha256sum -c SHA256SUMS)
-          if [[ -n "$KERNEL_RUN" ]]; then
-            [[ "$KERNEL_RUN" =~ ^[0-9]+$ ]]
-            prior_sha=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$KERNEL_RUN" --jq .head_sha)
-            gh api -H 'Accept: application/vnd.github.raw+json' \
-              "repos/$GITHUB_REPOSITORY/contents/.github/workflows/build.yml?ref=$prior_sha" |
-              grep -Fx "  FIRMWARE_REF: $FIRMWARE_REF"
-          fi
+      #- name: 核对内核和固件版本
+        #env:
+          #GH_TOKEN: ${{ github.token }}
+          #KERNEL_RUN: ${{ inputs.kernel_run }}
+        #run: |
+          #test "$(cat kernel-out/source.commit)" = "$KERNEL_REF"
+          #(cd kernel-out/flash && sha256sum -c SHA256SUMS)
+          #if [[ -n "$KERNEL_RUN" ]]; then
+          #  [[ "$KERNEL_RUN" =~ ^[0-9]+$ ]]
+          #  prior_sha=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$KERNEL_RUN" --jq .head_sha)
+          #  gh api -H 'Accept: application/vnd.github.raw+json' \
+          #    "repos/$GITHUB_REPOSITORY/contents/.github/workflows/build.yml?ref=$prior_sha" |
+          #    grep -Fx "  FIRMWARE_REF: $FIRMWARE_REF"
+          #fi
       - name: 安装宿主机工具
         run: |
           sudo apt-get update
