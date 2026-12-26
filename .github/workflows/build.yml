@@ -3,6 +3,10 @@ name: 构建 Asphalt 镜像
 on:
   workflow_dispatch:
     inputs:
+      kernel_only:
+        description: 仅构建内核、模块和启动镜像，跳过根文件系统和发布
+        type: boolean
+        default: false
       kernel_run:
         description: 复用同仓库之前成功的内核作业，填入对应运行 ID
         type: string
@@ -15,14 +19,14 @@ defaults:
   run:
     shell: bash
 
-#env:
-  #KERNEL_REF: 5efa727f15bafd3572df1d804b0c5392fdab7186
-  #FIRMWARE_REF: 54f47c727c8466f743c33f1d52910a59836802f0
+env:
+  KERNEL_REF: 5efa727f15bafd3572df1d804b0c5392fdab7186
+  FIRMWARE_REF: 54f47c727c8466f743c33f1d52910a59836802f0
 
 jobs:
   kernel:
     name: 构建 ARM64 内核和启动镜像
-    if: ${{ inputs.kernel_run == '' }}
+    if: ${{ inputs.kernel_only || inputs.kernel_run == '' }}
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 100
     steps:
@@ -32,13 +36,18 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           repository: lenovo-basements/lenovo-sm8475-mainline
-          #ref: ${{ env.KERNEL_REF }}
+          ref: ${{ env.KERNEL_REF }}
           path: kernel-source
           persist-credentials: false
+      - name: 应用 Y700 Iris 编码补丁
+        run: |
+          test "$(git -C kernel-source rev-parse HEAD)" = "$KERNEL_REF"
+          git -C kernel-source apply --unidiff-zero --index --whitespace=error "$PWD/scripts/kernel/iris-encoder.patch"
+          git -C kernel-source diff --cached --check
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           repository: lenovo-basements/asphalt-firmware
-          #ref: ${{ env.FIRMWARE_REF }}
+          ref: ${{ env.FIRMWARE_REF }}
           path: firmware
           persist-credentials: false
       - name: 安装内核工具链
@@ -84,7 +93,7 @@ jobs:
     name: 构建 Arch Linux ARM 软件包和根文件系统
     runs-on: ubuntu-24.04-arm
     needs: kernel
-    if: ${{ !cancelled() && (needs.kernel.result == 'success' || (needs.kernel.result == 'skipped' && inputs.kernel_run != '')) }}
+    if: ${{ !cancelled() && !inputs.kernel_only && (needs.kernel.result == 'success' || (needs.kernel.result == 'skipped' && inputs.kernel_run != '')) }}
     permissions:
       actions: read
       contents: read
@@ -97,7 +106,7 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           repository: lenovo-basements/asphalt-firmware
-          #ref: ${{ env.FIRMWARE_REF }}
+          ref: ${{ env.FIRMWARE_REF }}
           path: firmware
           fetch-depth: 0
           persist-credentials: false
