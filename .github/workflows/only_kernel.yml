@@ -1,5 +1,13 @@
 name: 构建 Asphalt 内核镜像
 
+on:
+  workflow_dispatch:
+    inputs:
+      kernel_run:
+        description: 复用同仓库之前成功的内核作业，填入对应运行 ID
+        type: string
+        required: false
+
 permissions:
   contents: read
 
@@ -7,9 +15,9 @@ defaults:
   run:
     shell: bash
 
-env:
-  KERNEL_REF: 5efa727f15bafd3572df1d804b0c5392fdab7186
-  FIRMWARE_REF: 54f47c727c8466f743c33f1d52910a59836802f0
+#env:
+  #KERNEL_REF: 5efa727f15bafd3572df1d804b0c5392fdab7186
+  #FIRMWARE_REF: 54f47c727c8466f743c33f1d52910a59836802f0
 
 jobs:
   kernel:
