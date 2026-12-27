@@ -66,7 +66,10 @@ jobs:
           RUSTUP_TOOLCHAIN: stable
         run: |
           export PATH="/usr/lib/llvm-18/bin:$PATH"
-          printf '%s\n' CONFIG_DEBUG_INFO_NONE=y > "$RUNNER_TEMP/ci.config"
+          echo CONFIG_NFT_TPROXY=y > $PWD/arch/arm64/configs/y700.config
+          echo CONFIG_NETFILTER_XT_TARGET_TPROXY=y > $PWD/arch/arm64/configs/y700.config
+          echo CONFIG_NF_TPROXY_IPV4=y > $PWD/arch/arm64/configs/y700.config
+          echo CONFIG_NF_TPROXY_IPV6=y > $PWD/arch/arm64/configs/y700.config
           scripts/kernel/build-kernel.sh --src "$PWD/kernel-source" --out "$PWD/kernel-build" \
             --artifacts "$PWD/kernel-out" --busybox "$RUNNER_TEMP/busybox" --firmware-dir "$PWD/firmware" \
             --defconfig y700.config --fragment "$RUNNER_TEMP/ci.config --fragment $PWD/scripts/kernel/asphalt.config"
