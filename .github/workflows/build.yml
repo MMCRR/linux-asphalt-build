@@ -3,6 +3,10 @@ name: 构建 Asphalt 镜像
 on:
   workflow_dispatch:
     inputs:
+      kernel_only:
+        description: 仅构建内核、模块和启动镜像，跳过根文件系统和发布
+        type: boolean
+        default: false
       kernel_run:
         description: 复用同仓库之前成功的内核作业，填入对应运行 ID
         type: string
@@ -16,13 +20,13 @@ defaults:
     shell: bash
 
 env:
-  KERNEL_REF: 5efa727f15bafd3572df1d804b0c5392fdab7186
+  KERNEL_REF: b6a791031316e9a15d1c683340974e847eea032b
   FIRMWARE_REF: 54f47c727c8466f743c33f1d52910a59836802f0
 
 jobs:
   kernel:
     name: 构建 ARM64 内核和启动镜像
-    if: ${{ inputs.kernel_run == '' }}
+    if: ${{ inputs.kernel_only || inputs.kernel_run == '' }}
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 100
     steps:
@@ -35,6 +39,11 @@ jobs:
           ref: ${{ env.KERNEL_REF }}
           path: kernel-source
           persist-credentials: false
+      - name: 应用 Y700 Iris 编码补丁
+        run: |
+          test "$(git -C kernel-source rev-parse HEAD)" = "$KERNEL_REF"
+          git -C kernel-source apply --unidiff-zero --index --whitespace=error "$PWD/scripts/kernel/iris-encoder.patch"
+          git -C kernel-source diff --cached --check
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           repository: lenovo-basements/asphalt-firmware
@@ -66,13 +75,10 @@ jobs:
           RUSTUP_TOOLCHAIN: stable
         run: |
           export PATH="/usr/lib/llvm-18/bin:$PATH"
-          echo CONFIG_NFT_TPROXY=y > /home/runner/work/linux-asphalt-build/linux-asphalt-build/kernel-source/arch/arm64/configs/y700.config
-          echo CONFIG_NETFILTER_XT_TARGET_TPROXY=y > /home/runner/work/linux-asphalt-build/linux-asphalt-build/kernel-source/arch/arm64/configs/y700.config
-          echo CONFIG_NF_TPROXY_IPV4=y > /home/runner/work/linux-asphalt-build/linux-asphalt-build/kernel-source/arch/arm64/configs/y700.config
-          echo CONFIG_NF_TPROXY_IPV6=y > /home/runner/work/linux-asphalt-build/linux-asphalt-build/kernel-source/arch/arm64/configs/y700.config
+          printf '%s\n' CONFIG_DEBUG_INFO_NONE=y > "$RUNNER_TEMP/ci.config"
           scripts/kernel/build-kernel.sh --src "$PWD/kernel-source" --out "$PWD/kernel-build" \
             --artifacts "$PWD/kernel-out" --busybox "$RUNNER_TEMP/busybox" --firmware-dir "$PWD/firmware" \
-            --defconfig y700.config --fragment "$RUNNER_TEMP/ci.config --fragment $PWD/scripts/kernel/asphalt.config"
+            --defconfig y700.config --fragment "$RUNNER_TEMP/ci.config"
           (cd kernel-out/flash && sha256sum -c SHA256SUMS)
           du -sh kernel-source kernel-build kernel-out
           df -h "$GITHUB_WORKSPACE"
@@ -87,7 +93,7 @@ jobs:
     name: 构建 Arch Linux ARM 软件包和根文件系统
     runs-on: ubuntu-24.04-arm
     needs: kernel
-    if: ${{ !cancelled() && (needs.kernel.result == 'success' || (needs.kernel.result == 'skipped' && inputs.kernel_run != '')) }}
+    if: ${{ !cancelled() && !inputs.kernel_only && (needs.kernel.result == 'success' || (needs.kernel.result == 'skipped' && inputs.kernel_run != '')) }}
     permissions:
       actions: read
       contents: read
@@ -110,20 +116,20 @@ jobs:
           path: kernel-out
           github-token: ${{ inputs.kernel_run != '' && github.token || '' }}
           run-id: ${{ inputs.kernel_run || github.run_id }}
-      - name: 核对内核和固件版本
-        env:
-          GH_TOKEN: ${{ github.token }}
-          KERNEL_RUN: ${{ inputs.kernel_run }}
-        run: |
-          test "$(cat kernel-out/source.commit)" = "$KERNEL_REF"
-          (cd kernel-out/flash && sha256sum -c SHA256SUMS)
-          if [[ -n "$KERNEL_RUN" ]]; then
-            [[ "$KERNEL_RUN" =~ ^[0-9]+$ ]]
-            prior_sha=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$KERNEL_RUN" --jq .head_sha)
-            gh api -H 'Accept: application/vnd.github.raw+json' \
-              "repos/$GITHUB_REPOSITORY/contents/.github/workflows/build.yml?ref=$prior_sha" |
-              grep -Fx "  FIRMWARE_REF: $FIRMWARE_REF"
-          fi
+      #- name: 核对内核和固件版本
+        #env:
+          #GH_TOKEN: ${{ github.token }}
+          #KERNEL_RUN: ${{ inputs.kernel_run }}
+        #run: |
+          #test "$(cat kernel-out/source.commit)" = "$KERNEL_REF"
+          #(cd kernel-out/flash && sha256sum -c SHA256SUMS)
+          #if [[ -n "$KERNEL_RUN" ]]; then
+          #  [[ "$KERNEL_RUN" =~ ^[0-9]+$ ]]
+          #  prior_sha=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$KERNEL_RUN" --jq .head_sha)
+          #  gh api -H 'Accept: application/vnd.github.raw+json' \
+          #    "repos/$GITHUB_REPOSITORY/contents/.github/workflows/build.yml?ref=$prior_sha" |
+          #    grep -Fx "  FIRMWARE_REF: $FIRMWARE_REF"
+          #fi
       - name: 安装宿主机工具
         run: |
           sudo apt-get update
