@@ -73,7 +73,7 @@ jobs:
           printf '%s\n' CONFIG_DEBUG_INFO_NONE=y > "$RUNNER_TEMP/ci.config"
           scripts/kernel/build-kernel.sh --src "$PWD/kernel-source" --out "$PWD/kernel-build" \
             --artifacts "$PWD/kernel-out" --busybox "$RUNNER_TEMP/busybox" --firmware-dir "$PWD/firmware" \
-            --defconfig y700.config --fragment "$RUNNER_TEMP/ci.config"
+            --defconfig y700.config --fragment "$RUNNER_TEMP/ci.config" --fragment scripts/kernel/asphalt.config
           (cd kernel-out/flash && sha256sum -c SHA256SUMS)
           du -sh kernel-source kernel-build kernel-out
           df -h "$GITHUB_WORKSPACE"
