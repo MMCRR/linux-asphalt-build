@@ -1,8 +1,8 @@
 Y700 的 Iris2 编码器通过独立安全域访问自动寄存器编程（ARP）缓冲区。
-补丁基于 lenovo-basements/lenovo-sm8475-mainline 的 5efa727f15bafd3572df1d804b0c5392fdab7186。
+补丁基于 lenovo-basements/lenovo-sm8475-mainline 的 b6a791031316e9a15d1c683340974e847eea032b。
 仅针对该提交使用 git apply --unidiff-zero --index。
 
-移植自 wk 和 royka1 维护的补丁 0111、0120、0121、0122。
+移植自 wk 和 royka1 维护的补丁 0120、0121、0122。
 https://github.com/royka1/diting-ubuntu/tree/e6dca265ed0dc253b1ff2880064ba22cd1194d77/kernel/patches
 原始实现来自 liuqin-linux-kit 和 diting-debian，沿用对应源文件的许可。
 
@@ -29,7 +29,7 @@ index c1c9a190ecb65b2e4ad5793ca0a5613efb11bf84..a7fcc8dc0d850cad9c2e843f522aa690
 +      - dma-coherent
 +
 diff --git a/arch/arm64/boot/dts/qcom/sm8475-lenovo-asphalt-row.dts b/arch/arm64/boot/dts/qcom/sm8475-lenovo-asphalt-row.dts
-index e92b83b82f4d7ba3dd67b0bade814fe88388dc7e..19f4da58f44967957f0a45ddd6c3c2b279db346d 100644
+index e92b83b82f4d7ba3dd67b0bade814fe88388dc7e..7e02d7486261b15e44c7cdb2891fdd18da1f5684 100644
 --- a/arch/arm64/boot/dts/qcom/sm8475-lenovo-asphalt-row.dts
 +++ b/arch/arm64/boot/dts/qcom/sm8475-lenovo-asphalt-row.dts
 @@ -1719,0 +1720,6 @@ &config_noc SLAVE_VENUS_CFG QCOM_ICC_TAG_ACTIVE_ONLY>,
@@ -39,9 +39,6 @@ index e92b83b82f4d7ba3dd67b0bade814fe88388dc7e..19f4da58f44967957f0a45ddd6c3c2b2
 +			dma-coherent;
 +		};
 +
-@@ -1743 +1749 @@ opp-444000000 {
--				required-opps = <&rpmhpd_opp_svs_l1>,
-+				required-opps = <&rpmhpd_opp_nom>,
 diff --git a/drivers/iommu/arm/arm-smmu/arm-smmu-qcom.c b/drivers/iommu/arm/arm-smmu/arm-smmu-qcom.c
 index 795e8ec7e8faf32ecfe1ff1ed06b98b05649361e..dd5ed76202909e41336f32d0458c806186111ab6 100644
 --- a/drivers/iommu/arm/arm-smmu/arm-smmu-qcom.c

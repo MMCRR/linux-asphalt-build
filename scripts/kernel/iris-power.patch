@@ -1,0 +1,12 @@
+Y700 在 444 MHz 下需要将 MXC 和 MMCX 同时提升到 NOMINAL 档位。
+移植自 royka1 的 0111 补丁。
+https://github.com/royka1/diting-ubuntu/tree/e6dca265ed0dc253b1ff2880064ba22cd1194d77/kernel/patches
+原始实现来自 liuqin-linux-kit 和 diting-debian，沿用对应源文件的许可。
+
+diff --git a/arch/arm64/boot/dts/qcom/sm8475-lenovo-asphalt-row.dts b/arch/arm64/boot/dts/qcom/sm8475-lenovo-asphalt-row.dts
+index e92b83b82f4d7ba3dd67b0bade814fe88388dc7e..fe3b446d1316aa814cf6f7e84b37c24daf372119 100644
+--- a/arch/arm64/boot/dts/qcom/sm8475-lenovo-asphalt-row.dts
++++ b/arch/arm64/boot/dts/qcom/sm8475-lenovo-asphalt-row.dts
+@@ -1743 +1743 @@ opp-444000000 {
+-				required-opps = <&rpmhpd_opp_svs_l1>,
++				required-opps = <&rpmhpd_opp_nom>,

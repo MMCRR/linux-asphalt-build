@@ -3,6 +3,14 @@ name: 构建 Asphalt 镜像
 on:
   workflow_dispatch:
     inputs:
+      iris_mode:
+        description: Iris 补丁组合。power 只调整供电，secure 只启用安全映射及配套驱动，两者均只构建内核
+        type: choice
+        options:
+          - full
+          - power
+          - secure
+        default: full
       kernel_only:
         description: 仅构建内核、模块和启动镜像，跳过根文件系统和发布
         type: boolean
@@ -25,10 +33,15 @@ env:
 
 jobs:
   kernel:
-    name: 构建 ARM64 内核和启动镜像
-    if: ${{ inputs.kernel_only || inputs.kernel_run == '' }}
+    name: 构建 ARM64 内核和启动镜像（${{ inputs.iris_mode }}）
+    if: ${{ inputs.iris_mode != 'full' || inputs.kernel_only || inputs.kernel_run == '' }}
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 100
+    env:
+      IRIS_MODE: ${{ inputs.iris_mode }}
+      CCACHE_DIR: ${{ github.workspace }}/.ccache
+      CCACHE_COMPILERCHECK: content
+      CCACHE_MAXSIZE: 2G
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
@@ -42,7 +55,15 @@ jobs:
       - name: 应用 Y700 Iris 编码补丁
         run: |
           test "$(git -C kernel-source rev-parse HEAD)" = "$KERNEL_REF"
-          git -C kernel-source apply --unidiff-zero --index --whitespace=error "$PWD/scripts/kernel/iris-encoder.patch"
+          case "$IRIS_MODE" in
+            full) patches=(iris-power.patch iris-encoder.patch) ;;
+            power) patches=(iris-power.patch) ;;
+            secure) patches=(iris-encoder.patch) ;;
+            *) echo "未知 Iris 补丁组合 $IRIS_MODE" >&2; exit 1 ;;
+          esac
+          for patch in "${patches[@]}"; do
+            git -C kernel-source apply --unidiff-zero --index --whitespace=error "$PWD/scripts/kernel/$patch"
+          done
           git -C kernel-source diff --cached --check
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
@@ -54,7 +75,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            bc bison clang-18 flex kmod libclang-18-dev libelf-dev libssl-dev lld-18 llvm-18 lz4
+            bc bison ccache clang-18 flex kmod libclang-18-dev libelf-dev libssl-dev lld-18 llvm-18 lz4
           sudo apt-get clean
           rustup component add rust-src --toolchain stable
           cargo +stable install --locked --version 0.72.1 bindgen-cli
@@ -69,12 +90,23 @@ jobs:
           tar -xOf "$busybox_package" usr/bin/busybox > busybox
           chmod 755 busybox
           ./busybox --list | grep -Fx blkid
+      - name: 恢复 Clang 编译缓存
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: ccache-arm64-clang18-${{ env.KERNEL_REF }}-${{ hashFiles('scripts/kernel/*.patch', 'scripts/kernel/asphalt.config') }}-${{ inputs.iris_mode }}
+          restore-keys: |
+            ccache-arm64-clang18-${{ env.KERNEL_REF }}-
+            ccache-arm64-clang18-
       - name: 编译并验证启动镜像
         env:
           LIBCLANG_PATH: /usr/lib/llvm-18/lib
           RUSTUP_TOOLCHAIN: stable
         run: |
-          export PATH="/usr/lib/llvm-18/bin:$PATH"
+          mkdir -p "$RUNNER_TEMP/ccache-bin"
+          ln -s "$(command -v ccache)" "$RUNNER_TEMP/ccache-bin/clang"
+          export PATH="$RUNNER_TEMP/ccache-bin:/usr/lib/llvm-18/bin:$PATH"
+          ccache --zero-stats
           printf '%s\n' CONFIG_DEBUG_INFO_NONE=y > "$RUNNER_TEMP/ci.config"
           scripts/kernel/build-kernel.sh --src "$PWD/kernel-source" --out "$PWD/kernel-build" \
             --artifacts "$PWD/kernel-out" --busybox "$RUNNER_TEMP/busybox" --firmware-dir "$PWD/firmware" \
@@ -82,9 +114,15 @@ jobs:
           (cd kernel-out/flash && sha256sum -c SHA256SUMS)
           du -sh kernel-source kernel-build kernel-out
           df -h "$GITHUB_WORKSPACE"
+      - name: 记录编译缓存命中率
+        if: always()
+        run: |
+          if command -v ccache >/dev/null; then
+            ccache --show-stats | tee -a "$GITHUB_STEP_SUMMARY"
+          fi
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         with:
-          name: kernel
+          name: ${{ inputs.iris_mode == 'full' && 'kernel' || format('kernel-{0}', inputs.iris_mode) }}
           path: kernel-out
           if-no-files-found: error
           retention-days: 3
@@ -93,7 +131,7 @@ jobs:
     name: 构建 Arch Linux ARM 软件包和根文件系统
     runs-on: ubuntu-24.04-arm
     needs: kernel
-    if: ${{ !cancelled() && !inputs.kernel_only && (needs.kernel.result == 'success' || (needs.kernel.result == 'skipped' && inputs.kernel_run != '')) }}
+    if: ${{ !cancelled() && inputs.iris_mode == 'full' && !inputs.kernel_only && (needs.kernel.result == 'success' || (needs.kernel.result == 'skipped' && inputs.kernel_run != '')) }}
     permissions:
       actions: read
       contents: read
