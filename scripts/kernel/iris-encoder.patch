@@ -40,12 +40,12 @@ index e92b83b82f4d7ba3dd67b0bade814fe88388dc7e..7e02d7486261b15e44c7cdb2891fdd18
 +		};
 +
 diff --git a/drivers/iommu/arm/arm-smmu/arm-smmu-qcom.c b/drivers/iommu/arm/arm-smmu/arm-smmu-qcom.c
-index 795e8ec7e8faf32ecfe1ff1ed06b98b05649361e..dd5ed76202909e41336f32d0458c806186111ab6 100644
+index 795e8ec7e8faf32ecfe1ff1ed06b98b05649361e..6263b1165097e01b355b4dadd23c3d6b36f87395 100644
 --- a/drivers/iommu/arm/arm-smmu/arm-smmu-qcom.c
 +++ b/drivers/iommu/arm/arm-smmu/arm-smmu-qcom.c
 @@ -12,0 +13 @@
 +#include <linux/workqueue.h>
-@@ -432,0 +434,82 @@ static const struct of_device_id qcom_smmu_client_of_match[] __maybe_unused = {
+@@ -432,0 +434,102 @@ static const struct of_device_id qcom_smmu_client_of_match[] __maybe_unused = {
 +/* Iris2 的 CP_NON_PIXEL 访问需要共享页表内存。 */
 +struct qcom_smmu_secure_free {
 +	struct work_struct work;
@@ -60,24 +60,29 @@ index 795e8ec7e8faf32ecfe1ff1ed06b98b05649361e..dd5ed76202909e41336f32d0458c8061
 +		{ QCOM_SCM_VMID_HLOS, QCOM_SCM_PERM_RW },
 +		{ QCOM_SCM_VMID_CP_NON_PIXEL, QCOM_SCM_PERM_READ },
 +	};
++	struct arm_smmu_domain *domain = cookie;
 +	u64 owner = BIT_ULL(QCOM_SCM_VMID_HLOS);
 +	void *pages;
 +	int ret;
 +
 +	/* 此分配回调只供可休眠的 dma_alloc_noncontiguous() 路径使用。 */
 +	if (!gfpflags_allow_blocking(gfp)) {
++		dev_err_ratelimited(domain->smmu->dev, "atomic secure page table allocation\n");
 +		return NULL;
 +	}
 +
 +	size = PAGE_SIZE << get_order(size);
 +	pages = (void *)__get_free_pages(gfp | __GFP_ZERO, get_order(size));
 +	if (!pages) {
++		dev_err(domain->smmu->dev, "secure page table allocation failed: %zu\n", size);
 +		return NULL;
 +	}
 +
++	dev_info_once(domain->smmu->dev, "sharing %zu bytes of Iris page tables\n", size);
 +	ret = qcom_scm_assign_mem(virt_to_phys(pages), size, &owner,
 +				  perms, ARRAY_SIZE(perms));
 +	if (ret) {
++		dev_err(domain->smmu->dev, "Iris page table SCM assignment failed: %d\n", ret);
 +		free_pages((unsigned long)pages, get_order(size));
 +		return NULL;
 +	}
@@ -128,18 +133,35 @@ index 795e8ec7e8faf32ecfe1ff1ed06b98b05649361e..dd5ed76202909e41336f32d0458c8061
 +	queue_work(qsmmu->secure_wq, &entry->work);
 +}
 +
-@@ -440,0 +524,5 @@ static int qcom_smmu_init_context(struct arm_smmu_domain *smmu_domain,
++static int qcom_smmu_secure_wq_init(struct qcom_smmu *qsmmu)
++{
++	static DEFINE_MUTEX(lock);
++
++	guard(mutex)(&lock);
++	if (!qsmmu->secure_wq) {
++		qsmmu->secure_wq = devm_alloc_workqueue(qsmmu->smmu.dev, "qcom-smmu-secure",
++							WQ_UNBOUND | WQ_MEM_RECLAIM, 1);
++		if (!qsmmu->secure_wq) {
++			return -ENOMEM;
++		}
++	}
++	return 0;
++}
++
+@@ -440,0 +544,11 @@ static int qcom_smmu_init_context(struct arm_smmu_domain *smmu_domain,
 +	if (of_device_is_compatible(dev->of_node, "qcom,sm8450-iris-cp-nonpixel")) {
++		int ret = qcom_smmu_secure_wq_init(qsmmu);
++
++		if (ret) {
++			return ret;
++		}
++		dev_info(dev, "initializing Iris secure page tables (CB %d)\n", cbndx);
 +		pgtbl_cfg->alloc = qcom_smmu_secure_alloc;
 +		pgtbl_cfg->free = qcom_smmu_secure_free;
 +	}
 +
-@@ -693,0 +782,5 @@ static struct arm_smmu_device *qcom_smmu_create(struct arm_smmu_device *smmu,
-+	qsmmu->secure_wq = devm_alloc_workqueue(qsmmu->smmu.dev, "qcom-smmu-secure",
-+						WQ_UNBOUND | WQ_MEM_RECLAIM, 1);
-+	if (!qsmmu->secure_wq) {
-+		return ERR_PTR(-ENOMEM);
-+	}
+@@ -693,0 +808 @@ static struct arm_smmu_device *qcom_smmu_create(struct arm_smmu_device *smmu,
++	qsmmu->secure_wq = NULL;
 diff --git a/drivers/iommu/arm/arm-smmu/arm-smmu-qcom.h b/drivers/iommu/arm/arm-smmu/arm-smmu-qcom.h
 index 8addd453f5f1c9659fbfbc68a84a3ab1267b356e..90d582b00dd4ead4da87108fd2ceb3a6977a9eec 100644
 --- a/drivers/iommu/arm/arm-smmu/arm-smmu-qcom.h
@@ -198,12 +220,14 @@ index ab8e5d953101a786ade20540ee3c3ed226160cbe..960d9f0cf55a89fff907ac07febaf389
 @@ -97,0 +99 @@ struct iris_buffer {
 +	struct iris_secure_buffer	*secure;
 diff --git a/drivers/media/platform/qcom/iris/iris_core.h b/drivers/media/platform/qcom/iris/iris_core.h
-index 3e4cf652bf39a7ef44f5c94ce91d0ba9c109e178..2557671391e277ebfc088f8c5ed73ccc730ea5a2 100644
+index 3e4cf652bf39a7ef44f5c94ce91d0ba9c109e178..c1c8adf606f68827ff9aac54f4e3a2da12feca9b 100644
 --- a/drivers/media/platform/qcom/iris/iris_core.h
 +++ b/drivers/media/platform/qcom/iris/iris_core.h
-@@ -42,0 +43 @@ struct qcom_ubwc_cfg_data;
+@@ -42,0 +43,2 @@ struct qcom_ubwc_cfg_data;
++ * @secure_lock: 串行化多个编码会话的首次安全域初始化
 + * @secure_pdev: 编码器 ARP 缓冲区的独立安全设备
-@@ -88,0 +90 @@ struct iris_core {
+@@ -88,0 +91,2 @@ struct iris_core {
++	struct mutex				secure_lock;
 +	struct platform_device			*secure_pdev;
 diff --git a/drivers/media/platform/qcom/iris/iris_ctrls.c b/drivers/media/platform/qcom/iris/iris_ctrls.c
 index a9b8124aca56116c5a14033b5ad4c94fcca213b2..ffacf0249dfc10d8b79a9c1643a7cc0075988b2e 100644
@@ -216,7 +240,7 @@ index a9b8124aca56116c5a14033b5ad4c94fcca213b2..ffacf0249dfc10d8b79a9c1643a7cc00
 +		core->inst_fw_caps_enc[PIPE] = core->inst_fw_caps_dec[PIPE];
 +	}
 diff --git a/drivers/media/platform/qcom/iris/iris_hfi_gen2_command.c b/drivers/media/platform/qcom/iris/iris_hfi_gen2_command.c
-index 4cc0b8d7aa5ec06b4533526aa79871544cba28cb..f8bf61e516280428db10e992d86228541f10ad72 100644
+index 4cc0b8d7aa5ec06b4533526aa79871544cba28cb..758f570b7a11bac934cb62b722250929f007d726 100644
 --- a/drivers/media/platform/qcom/iris/iris_hfi_gen2_command.c
 +++ b/drivers/media/platform/qcom/iris/iris_hfi_gen2_command.c
 @@ -235,0 +236,6 @@ static int iris_hfi_gen2_set_crop_offsets(struct iris_inst *inst, u32 plane)
@@ -247,6 +271,19 @@ index 4cc0b8d7aa5ec06b4533526aa79871544cba28cb..f8bf61e516280428db10e992d8622854
 -	if (buffer->type == BUF_COMV) {
 +	if (buffer->type == BUF_COMV &&
 +	    (inst->domain == DECODER || inst->core->iris_platform_data != &sm8450_data)) {
+@@ -1364,2 +1383,10 @@ static int iris_hfi_gen2_session_queue_buffer(struct iris_inst *inst, struct iri
+-	return iris_hfi_queue_cmd_write(inst->core, inst_hfi_gen2->packet,
+-					inst_hfi_gen2->packet->size);
++	if (buffer->secure) {
++		dev_info_once(inst->core->dev, "queueing secure ARP buffer to Iris firmware\n");
++	}
++	ret = iris_hfi_queue_cmd_write(inst->core, inst_hfi_gen2->packet,
++				       inst_hfi_gen2->packet->size);
++	if (buffer->secure && ret) {
++		dev_err(inst->core->dev, "secure ARP queue failed: %d\n", ret);
++	}
++
++	return ret;
 diff --git a/drivers/media/platform/qcom/iris/iris_hfi_gen2_defines.h b/drivers/media/platform/qcom/iris/iris_hfi_gen2_defines.h
 index 04e5429328eb03714bffc5b753f4efe2633152f5..4f9b5d8b1906c093862d27d09d922c8cd66dbb03 100644
 --- a/drivers/media/platform/qcom/iris/iris_hfi_gen2_defines.h
@@ -282,22 +319,22 @@ index 2a4bc2c1eadc73958f3996b9bb78068022cc1c55..7de9ea6f8ce3c1d5a48c15156836f384
 +	.enc_dpb_per_buffer = true,
 +	.enc_drain_no_success = true,
 diff --git a/drivers/media/platform/qcom/iris/iris_probe.c b/drivers/media/platform/qcom/iris/iris_probe.c
-index 001d99550e320ebc60f0fd6893cd14fdac674818..8d3e346764eb62251c7459034758a343ff2b929d 100644
+index 001d99550e320ebc60f0fd6893cd14fdac674818..4eabb7b2fdaf20d2b9495807be0807232d4f5f77 100644
 --- a/drivers/media/platform/qcom/iris/iris_probe.c
 +++ b/drivers/media/platform/qcom/iris/iris_probe.c
 @@ -16,0 +17 @@
 +#include "iris_secure_memory.h"
 @@ -326,0 +328,5 @@ static int iris_probe(struct platform_device *pdev)
-+	ret = iris_secure_memory_init(core);
++	ret = devm_mutex_init(dev, &core->secure_lock);
 +	if (ret) {
-+		return dev_err_probe(dev, ret, "failed to initialize secure ARP memory\n");
++		return ret;
 +	}
 +
 @@ -340,3 +346,6 @@ static int iris_probe(struct platform_device *pdev)
 -	ret = iris_register_video_device(core, ENCODER);
 -	if (ret)
 -		goto err_vdev_unreg_dec;
-+	if (!core->iris_platform_data->requires_secure_arp || core->secure_pdev) {
++	if (!core->iris_platform_data->requires_secure_arp || iris_secure_memory_available(core)) {
 +		ret = iris_register_video_device(core, ENCODER);
 +		if (ret) {
 +			goto err_vdev_unreg_dec;
@@ -331,10 +368,10 @@ index 001d99550e320ebc60f0fd6893cd14fdac674818..8d3e346764eb62251c7459034758a343
 +module_exit(iris_module_exit);
 diff --git a/drivers/media/platform/qcom/iris/iris_secure_memory.c b/drivers/media/platform/qcom/iris/iris_secure_memory.c
 new file mode 100644
-index 0000000000000000000000000000000000000000..b39c954b26b8fed29284cfeee206304f8c9e507e
+index 0000000000000000000000000000000000000000..0e988e10a05274c870f6645fe70b82b557e2e763
 --- /dev/null
 +++ b/drivers/media/platform/qcom/iris/iris_secure_memory.c
-@@ -0,0 +1,201 @@
+@@ -0,0 +1,247 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/* Iris2 的非安全编码会话也需要在独立安全域内分配 ARP 缓冲区。 */
 +#include <linux/dma-mapping.h>
@@ -396,6 +433,125 @@ index 0000000000000000000000000000000000000000..b39c954b26b8fed29284cfeee206304f
 +	kfree(secure);
 +}
 +
++static const struct of_device_id iris_secure_memory_match[] = {
++	{ .compatible = "qcom,sm8450-iris-cp-nonpixel" },
++	{ }
++};
++
++/* 平台总线在绑定时配置 DMA，编码会话随后检查独立域和地址范围。 */
++struct platform_driver iris_secure_memory_driver = {
++	.driver = {
++		.name = "iris-cp-nonpixel",
++		.of_match_table = iris_secure_memory_match,
++		.suppress_bind_attrs = true,
++		.probe_type = PROBE_FORCE_SYNCHRONOUS,
++	},
++};
++
++static struct device_node *iris_secure_node(struct iris_core *core)
++{
++	struct device_node *np;
++
++	np = of_get_available_child_by_name(core->dev->of_node, "secure-nonpixel");
++	if (!np || !of_match_node(iris_secure_memory_match, np)) {
++		of_node_put(np);
++		return NULL;
++	}
++
++	return np;
++}
++
++bool iris_secure_memory_available(struct iris_core *core)
++{
++	struct device_node *np = iris_secure_node(core);
++
++	if (!np) {
++		dev_warn(core->dev, "no secure non-pixel context; encoder disabled\n");
++		return false;
++	}
++
++	of_node_put(np);
++	dev_info(core->dev, "deferring secure ARP setup until encoder streaming\n");
++	return true;
++}
++
++static void iris_secure_memory_remove(void *data)
++{
++	struct platform_device *pdev = data;
++
++	of_platform_device_destroy(&pdev->dev, NULL);
++}
++
++static int iris_secure_configure(struct device *dev)
++{
++	struct iommu_domain *domain;
++	int ret;
++
++	device_lock(dev);
++	if (!device_is_bound(dev) || dev->driver != &iris_secure_memory_driver.driver) {
++		device_unlock(dev);
++		return -ENODEV;
++	}
++	device_unlock(dev);
++
++	/* 安全页表必须与普通视频缓冲区隔离。 */
++	domain = iommu_get_domain_for_dev(dev);
++	if (!domain || (domain->type != IOMMU_DOMAIN_DMA &&
++			domain->type != IOMMU_DOMAIN_DMA_FQ) ||
++	    domain == iommu_get_domain_for_dev(dev->parent)) {
++		return -EINVAL;
++	}
++
++	ret = dma_set_mask_and_coherent(dev, IRIS_SECURE_IOVA_END - 1);
++	if (ret) {
++		return ret;
++	}
++	dma_set_max_seg_size(dev, DMA_BIT_MASK(32));
++	dma_set_seg_boundary(dev, DMA_BIT_MASK(32));
++	return 0;
++}
++
++static int iris_secure_memory_init(struct iris_core *core)
++{
++	struct platform_device *pdev;
++	struct device_node *np;
++	int ret;
++
++	guard(mutex)(&core->secure_lock);
++	if (core->secure_pdev) {
++		return 0;
++	}
++	if (!qcom_scm_is_available()) {
++		return -EAGAIN;
++	}
++	np = iris_secure_node(core);
++	if (!np) {
++		return -ENODEV;
++	}
++
++	dev_info(core->dev, "creating secure ARP device %pOF\n", np);
++	pdev = of_platform_device_create(np, NULL, core->dev);
++	of_node_put(np);
++	if (!pdev) {
++		return -ENODEV;
++	}
++
++	ret = iris_secure_configure(&pdev->dev);
++	if (ret) {
++		dev_err(&pdev->dev, "secure DMA configuration failed: %d\n", ret);
++		iris_secure_memory_remove(pdev);
++		return ret;
++	}
++	ret = devm_add_action_or_reset(core->dev, iris_secure_memory_remove, pdev);
++	if (ret) {
++		return ret;
++	}
++
++	core->secure_pdev = pdev;
++	dev_info(core->dev, "secure ARP DMA domain ready\n");
++	return 0;
++}
++
 +int iris_secure_buffer_alloc(struct iris_core *core, struct iris_buffer *buffer)
 +{
 +	const struct qcom_scm_vmperm perm = {
@@ -409,20 +565,24 @@ index 0000000000000000000000000000000000000000..b39c954b26b8fed29284cfeee206304f
 +	size_t size = PAGE_ALIGN(buffer->buffer_size);
 +	int i, ret;
 +
-+	if (!core->secure_pdev) {
-+		return -ENODEV;
++	ret = iris_secure_memory_init(core);
++	if (ret) {
++		dev_err(core->dev, "secure ARP initialization failed: %d\n", ret);
++		return ret;
 +	}
 +	dev = &core->secure_pdev->dev;
 +
 +	/* 共享页表时，安全监控调用可能休眠。 */
 +	sgt = dma_alloc_noncontiguous(dev, size, DMA_BIDIRECTIONAL, GFP_KERNEL | __GFP_ZERO, 0);
 +	if (!sgt) {
++		dev_err(dev, "ARP DMA allocation failed (%zu bytes)\n", size);
 +		return -ENOMEM;
 +	}
 +
 +	address = sg_dma_address(sgt->sgl);
 +	if (address < IRIS_SECURE_IOVA_START ||
 +	    size > IRIS_SECURE_IOVA_END || address > IRIS_SECURE_IOVA_END - size) {
++		dev_err(dev, "ARP IOVA outside secure range (%zu bytes)\n", size);
 +		ret = -ERANGE;
 +		goto free_dma;
 +	}
@@ -439,15 +599,18 @@ index 0000000000000000000000000000000000000000..b39c954b26b8fed29284cfeee206304f
 +		secure->owners[i] = BIT_ULL(QCOM_SCM_VMID_HLOS);
 +	}
 +
++	dev_info_once(dev, "assigning %zu bytes of ARP memory to firmware\n", size);
 +	for_each_sg(sgt->sgl, sg, sgt->orig_nents, i) {
 +		ret = qcom_scm_assign_mem(sg_phys(sg), sg->length,
 +					  &secure->owners[i], &perm, 1);
 +		if (ret) {
++			dev_err(dev, "ARP SCM assignment failed at segment %d: %d\n", i, ret);
 +			iris_secure_buffer_free(secure);
 +			return ret;
 +		}
 +	}
 +
++	dev_info_once(dev, "ARP SCM assignment complete\n");
 +	buffer->secure = secure;
 +	buffer->device_addr = address;
 +	return 0;
@@ -456,95 +619,17 @@ index 0000000000000000000000000000000000000000..b39c954b26b8fed29284cfeee206304f
 +	dma_free_noncontiguous(dev, size, sgt, DMA_BIDIRECTIONAL);
 +	return ret;
 +}
-+
-+static int iris_secure_memory_probe(struct platform_device *pdev)
-+{
-+	struct device *dev = &pdev->dev;
-+	struct iommu_domain *domain = iommu_get_domain_for_dev(dev);
-+	int ret;
-+
-+	if (!qcom_scm_is_available()) {
-+		return -EPROBE_DEFER;
-+	}
-+	/* 安全页表必须与普通视频缓冲区隔离。 */
-+	if (!domain || (domain->type != IOMMU_DOMAIN_DMA &&
-+			domain->type != IOMMU_DOMAIN_DMA_FQ) ||
-+	    domain == iommu_get_domain_for_dev(dev->parent)) {
-+		return -EINVAL;
-+	}
-+
-+	ret = dma_set_mask_and_coherent(dev, IRIS_SECURE_IOVA_END - 1);
-+	if (ret) {
-+		return ret;
-+	}
-+	dma_set_max_seg_size(dev, DMA_BIT_MASK(32));
-+	dma_set_seg_boundary(dev, DMA_BIT_MASK(32));
-+	platform_set_drvdata(pdev, dev);
-+
-+	return 0;
-+}
-+
-+static const struct of_device_id iris_secure_memory_match[] = {
-+	{ .compatible = "qcom,sm8450-iris-cp-nonpixel" },
-+	{ }
-+};
-+
-+struct platform_driver iris_secure_memory_driver = {
-+	.probe = iris_secure_memory_probe,
-+	.driver = {
-+		.name = "iris-cp-nonpixel",
-+		.of_match_table = iris_secure_memory_match,
-+		.suppress_bind_attrs = true,
-+	},
-+};
-+
-+static void iris_secure_memory_remove(void *data)
-+{
-+	of_platform_device_destroy(&((struct platform_device *)data)->dev, NULL);
-+}
-+
-+int iris_secure_memory_init(struct iris_core *core)
-+{
-+	struct device_node *np;
-+	struct platform_device *pdev;
-+	int ret;
-+
-+	if (!core->iris_platform_data->requires_secure_arp) {
-+		return 0;
-+	}
-+
-+	np = of_get_child_by_name(core->dev->of_node, "secure-nonpixel");
-+	if (!np || !of_device_is_available(np)) {
-+		of_node_put(np);
-+		dev_warn(core->dev, "no secure non-pixel context; encoder disabled\n");
-+		return 0;
-+	}
-+	pdev = of_platform_device_create(np, NULL, core->dev);
-+	of_node_put(np);
-+	if (!pdev) {
-+		return -ENODEV;
-+	}
-+
-+	ret = devm_add_action_or_reset(core->dev, iris_secure_memory_remove, pdev);
-+	if (ret) {
-+		return ret;
-+	}
-+	if (!platform_get_drvdata(pdev)) {
-+		return -EPROBE_DEFER;
-+	}
-+
-+	core->secure_pdev = pdev;
-+	return 0;
-+}
 diff --git a/drivers/media/platform/qcom/iris/iris_secure_memory.h b/drivers/media/platform/qcom/iris/iris_secure_memory.h
 new file mode 100644
-index 0000000000000000000000000000000000000000..57b0f5bc28d70e5b183cb633759d0f64f9089864
+index 0000000000000000000000000000000000000000..9bb2f69ab16a884a54c93423c5162290a468ffb9
 --- /dev/null
 +++ b/drivers/media/platform/qcom/iris/iris_secure_memory.h
-@@ -0,0 +1,16 @@
+@@ -0,0 +1,18 @@
 +/* SPDX-License-Identifier: GPL-2.0-only */
 +#ifndef _IRIS_SECURE_MEMORY_H_
 +#define _IRIS_SECURE_MEMORY_H_
++
++#include <linux/types.h>
 +
 +struct iris_buffer;
 +struct iris_core;
@@ -553,7 +638,7 @@ index 0000000000000000000000000000000000000000..57b0f5bc28d70e5b183cb633759d0f64
 +
 +extern struct platform_driver iris_secure_memory_driver;
 +
-+int iris_secure_memory_init(struct iris_core *core);
++bool iris_secure_memory_available(struct iris_core *core);
 +int iris_secure_buffer_alloc(struct iris_core *core, struct iris_buffer *buffer);
 +void iris_secure_buffer_free(struct iris_secure_buffer *secure);
 +
