@@ -168,6 +168,18 @@ index 8addd453f5f1c9659fbfbc68a84a3ab1267b356e..90d582b00dd4ead4da87108fd2ceb3a6
 +++ b/drivers/iommu/arm/arm-smmu/arm-smmu-qcom.h
 @@ -11,0 +12 @@ struct qcom_smmu {
 +	struct workqueue_struct *secure_wq;
+diff --git a/drivers/iommu/arm/arm-smmu/arm-smmu.c b/drivers/iommu/arm/arm-smmu/arm-smmu.c
+index 8d50a4ad221ddce5ddcde617b19d0eac8b8aa5e8..2ecd6c23b575829c354326d8df636a9c42f0a7c0 100644
+--- a/drivers/iommu/arm/arm-smmu/arm-smmu.c
++++ b/drivers/iommu/arm/arm-smmu/arm-smmu.c
+@@ -1106,0 +1107,7 @@ static int arm_smmu_master_alloc_smes(struct device *dev)
++			if (!smrs[idx].valid &&
++			    of_device_is_compatible(dev->of_node, "qcom,sm8450-iris-cp-nonpixel")) {
++				/* 安全域绑定前阻止 DMA，保留固件已有的映射。 */
++				smmu->s2crs[idx].type = S2CR_TYPE_FAULT;
++				dev_info(dev, "initial S2CR=FAULT before SMR[%d] sid=%#x mask=%#x\n",
++					 idx, sid, mask);
++			}
 diff --git a/drivers/media/platform/qcom/iris/Makefile b/drivers/media/platform/qcom/iris/Makefile
 index bbd1f724963e66d45d9b52e5158c593f4061fd95..d4486753ffe9d652ae10cdaa922a1401ba064b35 100644
 --- a/drivers/media/platform/qcom/iris/Makefile
